@@ -197,8 +197,7 @@ those structures on another film.
 ## The frames file (`.srd`)
 
 The tools write the audio frames of a print, once read and corrected, to a `.srd` file. It is our own
-container, not a Dolby format, and other software may use the same extension for something else. Inside it is
-a compressed NumPy archive (the layout of a `.npz` file; `numpy.load` opens it), with:
+container, not a Dolby format. Inside it is a compressed NumPy archive (the layout of a `.npz` file; `numpy.load` opens it), with:
 
 | Name | Content |
 |---|---|

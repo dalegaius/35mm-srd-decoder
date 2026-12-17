@@ -8,8 +8,6 @@ again without the images. Inside, it is a compressed NumPy archive (the same lay
     version  revision of each frame (9 or 11)
     mode     mode word of each frame (0x8000, 0x4000 or 0x0000)
     reel     reel number
-
-The name is ours. Other tools may use the same extension for another layout.
 """
 import numpy as np
 
