@@ -113,22 +113,40 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         import subprocess, tempfile
         here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp(prefix='srd_decode_')
         import atexit, shutil; atexit.register(shutil.rmtree, tmp, True)
+        def follow(pr, show=True):
+            for line in pr.stdout:
+                line = line.rstrip()
+                if show and line and 'Warning' not in line and 'Device creation failed' not in line and not line.startswith('['): log('  ' + line)
+            return pr.wait()
+        popen = lambda cmd: subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
         for i, v in enumerate(videos):
-            inputs.remove(v)
-            for title, cmd, res in (('first reading (full search on every frame)', [sys.executable, '-u', os.path.join(here, 'srd_extract_video.py'), v, '-o', os.path.join(tmp, f'a{i}.npz')], os.path.join(tmp, f'a{i}.npz')),
-                                    ('second reading (the player\'s reader)', [sys.executable, '-u', os.path.join(here, 'srd_player.py'), v, '--export', '--no-browser', '--frames-only', os.path.join(tmp, f'b{i}.srd')] + (['--workers', str(workers)] if workers else []), os.path.join(tmp, f'b{i}.srd'))):
-                log(f'{os.path.basename(v)}: {title}...')
-                pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
-                for line in pr.stdout:
-                    line = line.rstrip()
-                    if line and 'Warning' not in line and not line.startswith('['): log('  ' + line)
-                pr.wait()
-                if os.path.exists(res): (ready if res.endswith('.srd') else inputs).append(res)
-                else: log(f'  this reading gave nothing (exit code {pr.returncode})')
+            inputs.remove(v); name = os.path.basename(v); srd = os.path.join(tmp, f'b{i}.srd')
+            # 1. the player's reader. It also finds where the SR-D track is in the frame.
+            log(f'{name}: first reading (the player\'s reader)...')
+            code = follow(popen([sys.executable, '-u', os.path.join(here, 'srd_player.py'), v, '--export', '--no-browser', '--frames-only', srd] + (['--workers', str(workers)] if workers else [])))
+            if os.path.exists(srd): ready.append(srd)
+            else: log(f'  this reading gave nothing (exit code {code})')
+            # 2. the full search, on the same part of the frame, the video cut into pieces read side by side
+            where = []; nf = 0
+            if os.path.exists(srd + '.json'):
+                import json
+                j = json.load(open(srd + '.json')); where = ['--x0', str(j['x0']), '--x1', str(j['x1'])]; nf = int(j['nframes'])
+            elif not os.path.exists(srd):
+                log(f'{name}: no SR-D track found in this video, second reading skipped'); continue
+            ncpu = workers or max(1, (os.cpu_count() or 2) - 2); n = max(1, min(ncpu, nf // 48)); step = -(-nf // n) if nf else 0
+            log(f'{name}: second reading (full search on every frame, {n} part(s) side by side)...')
+            base = [sys.executable, '-u', os.path.join(here, 'srd_extract_video.py'), v] + where
+            parts = [(os.path.join(tmp, f'a{i}_{k}.npz'), popen(base + ['-o', os.path.join(tmp, f'a{i}_{k}.npz')] + (['--start', str(k * step), '--count', str(step + 1)] if n > 1 else []))) for k in range(n)]
+            import threading
+            th = [threading.Thread(target=follow, args=(pr, k == 0)) for k, (_, pr) in enumerate(parts)]      # one part shown, all drained
+            for t in th: t.start()
+            for t in th: t.join()
+            got = [p for p, _ in parts if os.path.exists(p)]; inputs += got
+            if not got: log('  this reading gave nothing')
     grids = load_grids(inputs, workers, log) if inputs else []
     found, skipped, recovered = {}, 0, 0
     for p in ready:
-        fr = frames.load(p); log(f'{os.path.basename(p)}: {len(fr)} frames' if not videos else f'second reading: {len(fr)} frames')
+        fr = frames.load(p); log(f'{os.path.basename(p)}: {len(fr)} frames' if not videos else f'first reading: {len(fr)} frames')
         for b in fr: found.setdefault((b['reel'], b['audio_block']), b)
     n_second = len(found)
     for g, conf in grids:
@@ -138,7 +156,7 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         if key in found and not found[key]['recovered']: continue      # prefer a clean copy
         found[key] = b; recovered += b['recovered']
     if not found: raise SystemExit('no decodable EC11 or EC9 audio block found')
-    if videos: log(f'the two readings together: {len(found)} frames ({len(found) - n_second} more than the second reading alone)')
+    if videos: log(f'the two readings together: {len(found)} frames ({len(found) - n_second} more than the first reading alone)')
     reel = Counter(r for r, _ in found).most_common(1)[0][0]
     allnums = sorted(n for r, n in found if r == reel)
     runs, s = [], [allnums[0]]                       # split into continuous runs (block counter wraps at 2^18)

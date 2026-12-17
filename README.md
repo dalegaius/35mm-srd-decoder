@@ -138,8 +138,9 @@ photographs they appear in, so that you know what to shoot again.
 - The block finder locates and orients blocks on its own, including mirrored film.
 
 Film scans published as compressed video are a harder source: below about 98.5% of dots read correctly,
-almost no block survives the error correction. Given a video, `srd_decode.py` reads it twice: with the full
-search of `srd_extract_video.py`, then with the player's reader. The two do not miss the same blocks. On a
+almost no block survives the error correction. Given a video, `srd_decode.py` reads it twice: with the player's reader, which also finds where the track
+is in the frame, then with the full search of `srd_extract_video.py` on that part of the frame, the video cut
+into pieces read side by side. The two do not miss the same blocks. On a
 test trailer of 3,041 blocks, one reading left 273 holes, the other 309, and the two together 131. It takes
 about twice the time of one reading.
 

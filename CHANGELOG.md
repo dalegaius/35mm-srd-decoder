@@ -2,8 +2,13 @@
 
 ## December 2026
 
+**Fixed: the decoder was very slow on videos whose SR-D track is not where it is expected**, and its full
+search then found nothing. The player's reader now runs first and tells the full search where the track is;
+the full search also runs as several processes side by side. A scan that does not show the whole height of
+the film frame lacks the blocks that fall outside the picture: no reading can bring those back.
+
 **A video given to the decoder is read by both readers.** `srd_decode.py scan.mp4` (or a folder of videos in
-the decoder window) runs the full search of `srd_extract_video.py`, then the player's reader, and unites their
+the decoder window) runs the player's reader, then the full search of `srd_extract_video.py`, and unites their
 blocks. On a test trailer of 3,041 blocks: 2,910 decoded and 131 concealed, against 2,768 and 2,732 for each
 reading alone. `srd_player.py --export --frames-only FILE` writes the frames file without the sound. The decoder window has a
 second button, **Choose video files...**, to pick one or several videos directly.

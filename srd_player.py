@@ -277,6 +277,9 @@ class Session:
                     self.nframes, self.fps, self.width, self.height, mode = self.probe()
                     self.info = (self.nframes, self.fps, self.width, self.height, mode); self.bpf = BPS / self.fps
                     self.calibrate()
+                    if self.opts.get('frames_only'):                      # where the track is, for srd_decode.py's other reading
+                        import json
+                        with open(self.opts['frames_only'] + '.json', 'w') as fh: json.dump(dict(x0=self.opts['x0'], x1=self.opts['x1'], nframes=int(self.nframes)), fh)
                     src = Frames(self.source, self.info, self.opts['x0'], self.opts['x1'], os.path.join(self.tmp, 'prev')); carry = None
                 starts = list(range(0, self.nframes, self.chunk)); pending = {}
                 while True:
