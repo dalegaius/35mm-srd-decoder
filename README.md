@@ -48,8 +48,9 @@ In short: the decoder recovers more blocks, the player is several times faster.
 
 ### The decoder window
 
-Double-click `Decode SR-D (Windows).bat` or `Decode SR-D (Mac).command`, choose a folder. What happens
-depends on what the folder holds:
+Double-click `Decode SR-D (Windows).bat` or `Decode SR-D (Mac).command`. **Choose video files...** takes one
+or several video scans (or `.srd` frames files) directly; the sound is written to a `srd_decoded` folder next
+to them. **Choose a folder and decode...** takes a folder, and what happens depends on what it holds:
 
 | Folder contents | What runs |
 |---|---|

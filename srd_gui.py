@@ -26,6 +26,16 @@ def python_exe():
     return exe
 
 
+def plan_files(paths, workers):
+    """video scans or frames files chosen one by one -> same result as plan(); the sound goes to a
+    srd_decoded folder next to the first file, under each file's own name"""
+    out = os.path.join(os.path.dirname(paths[0]), 'srd_decoded'); py = [python_exe(), '-u', os.path.join(HERE, 'srd_decode.py')]
+    bad = [p for p in paths if os.path.splitext(p)[1].lower() not in VIDEO | {'.srd', '.npz'}]
+    if bad: return [], out, 'Not a video, a block file (.npz) or a frames file (.srd): ' + ', '.join(os.path.basename(p) for p in bad)
+    steps = [(f'Reading and decoding {os.path.basename(p)}', py + [p, '-o', os.path.join(out, os.path.splitext(os.path.basename(p))[0]), '--workers', str(workers)]) for p in paths]
+    return steps, os.path.join(out, 'x'), None
+
+
 def plan(folder, name, workers, fast):
     """-> (list of (title, command), output prefix, error message or None)"""
     out = os.path.join(folder, 'srd_decoded'); prefix = os.path.join(out, name)
@@ -102,13 +112,15 @@ def status_text(label, t0, done, total, tp=None, now=None):
 
 class App:
     def __init__(self, root):
-        self.root = root; root.title('SR-D decoder'); root.geometry('820x560')
+        self.root = root; root.title('SR-D decoder'); root.geometry('900x560')
         tk.Label(root, text='Dolby SR-D decoder', font=('Helvetica', 16, 'bold')).pack(pady=(14, 2))
-        tk.Label(root, text='Choose a folder of photos of the SR-D blocks (DNG), of images, of video scans,\nor of block or frames files (.npz, .srd).\n'
+        tk.Label(root, text='Choose a folder of photos of the SR-D blocks (DNG) or of images,\nor choose video scans or frames files (.srd) directly.\n'
                             'Revisions 9 (EC9) and 11 (EC11) are both decoded.').pack()
         row = tk.Frame(root); row.pack(pady=8)
         self.btn = tk.Button(row, text='Choose a folder and decode...', font=('Helvetica', 13), command=self.pick)
         self.btn.pack(side='left', padx=8)
+        self.btn2 = tk.Button(row, text='Choose video files...', font=('Helvetica', 13), command=self.pick_files)
+        self.btn2.pack(side='left', padx=(0, 8))
         tk.Label(row, text='Processes:').pack(side='left')
         self.workers = tk.IntVar(value=max(1, (os.cpu_count() or 2) - 2))
         tk.Spinbox(row, from_=1, to=64, width=4, textvariable=self.workers).pack(side='left', padx=(2, 10))
@@ -131,10 +143,10 @@ class App:
             elif kind == 'status': self.prog = payload
             elif kind == 'done':
                 self.prog = None; self.status.configure(text=f'Finished in {fmt(time.time() - self.t_start)}.')
-                self.btn.configure(state='normal'); self.write('Done.'); open_folder(payload)
+                self.btn.configure(state='normal'); self.btn2.configure(state='normal'); self.write('Done.'); open_folder(payload)
             elif kind == 'error':
                 self.prog = None; self.status.configure(text='Stopped.')
-                self.btn.configure(state='normal'); self.write('Error: ' + payload); messagebox.showerror('SR-D decoder', payload)
+                self.btn.configure(state='normal'); self.btn2.configure(state='normal'); self.write('Error: ' + payload); messagebox.showerror('SR-D decoder', payload)
         if self.prog: self.status.configure(text=status_text(*self.prog))
         self.root.after(200, self.poll)
 
@@ -146,7 +158,21 @@ class App:
         self.write(f'Folder: {folder}')
         if err: self.write(err); return
         os.makedirs(os.path.dirname(prefix), exist_ok=True)
-        self.btn.configure(state='disabled'); self.t_start = time.time()
+        self.start(steps, prefix)
+
+    def pick_files(self):
+        types = [('Video scans and frames files', ' '.join('*' + e for e in sorted(VIDEO | {'.srd', '.npz'}))), ('All files', '*.*')]
+        paths = filedialog.askopenfilenames(title='Video scans of the SR-D track', filetypes=types)
+        if not paths: return
+        paths = [os.path.normpath(p) for p in paths]
+        steps, prefix, err = plan_files(paths, int(self.workers.get()))
+        for p in paths: self.write(f'File: {p}')
+        if err: self.write(err); return
+        os.makedirs(os.path.dirname(prefix), exist_ok=True)
+        self.start(steps, prefix)
+
+    def start(self, steps, prefix):
+        self.btn.configure(state='disabled'); self.btn2.configure(state='disabled'); self.t_start = time.time()
         threading.Thread(target=self.work, args=(steps, os.path.dirname(prefix)), daemon=True).start()
 
     def work(self, steps, out):
