@@ -23,6 +23,13 @@ ap.add_argument('--x1', type=float, default=0.17, help='fin de la bande SR-D (fr
 ap.add_argument('--start', type=int, default=0); ap.add_argument('--count', type=int, default=0)
 ap.add_argument('--fast', action='store_true', help='une seule lecture par bloc (plus rapide, moins de blocs récupérés)')
 ap.add_argument('--no-stitch', action='store_true', help='ne pas recoller les blocs coupés entre deux images')
+ap.add_argument('--orient', type=int, default=None, help='orientation des blocs (0 à 7) si elle est déjà connue : évite la recherche initiale')
+ap.add_argument('--save-orient', default=None, help="écrit l'orientation trouvée dans ce fichier")
+ap.add_argument('--preview', default=None, help='dossier où enregistrer une vignette JPEG de chaque image lue (pour le lecteur)')
+ap.add_argument('--preview-width', type=int, default=960)
+ap.add_argument('--fps', type=float, default=24.0, help="cadence d'une suite d'images (dossier)")
+ap.add_argument('--probe', action='store_true', help='affiche seulement les caractéristiques de la source (JSON)')
+ap.add_argument('--reader', choices=['auto', 'cv', 'ffmpeg'], default='auto', help="lecture des images : OpenCV, ou ffmpeg s'il est installé (vidéos AV1)")
 a = ap.parse_args()
 
 TEMPLATE = 'eNqrZ4AA/v8foKz//8kVYhgBQEcB6NEPDAIOzAdAfmdg5GCwaAALKTAwnwALMYEVMsPDxR4SMApQIUaEEANYIywc8Qg1GPD4f9kANtbB/d88sJAJ7/t9ICEOZgb/39+Hdqj+p2IqfNK0OYzB9KaEu55HXsZr+e0PPxY9iTwnUdg94fNzxfX2jHvkE6zNeaXUFpk5/a1i+nDP3X+r6QSjR0uLpNbOcWnImqM44QL/0obX3W3a7gxlGvkf1+RvspAyKZ7Rb6cTERTV+X3f93s3WZgSdz1m1JJaWhG2OOGL8JEt7BvXuhevUp5x3qf4zdc9V5vnqk2XYqx8IKCj/DSqXdMnrOGExHPm9sfGR14XN755MTv4ng/f2snO9d0vL3t+r1h2m6/USnhBtaq21NYtBtZiWdJT0qxltzT/OyumuSHxX6ODdt2vv+UT09qXrlrhNf1tFWuj2bO9aqYK+uUqvHeNbrDnvndRimyaxcFiZn1e/7b/0RdzO9o/ljE/+Ox0/LvQsp3saiu3/ltyQPvn1jVtLGacqg1L70fv+/45qHFF6B/ZFVkbd+5nZ2Cd5vC7Rfvv8gAGhvTn3ffl/R8kJF3szamSfln2na8m67/4g+3xMyrflZUaCCupNLvP+7b0Ksuzr0/lKh9Grfl0+NmkPvN54XwTK/StricVvA4KdvgZN9nqGNvcqG7mJEGFAgbWpsD21HVnzzEwKFdINdtFhdTJ3V7SYM6S+Oyt6BVmjZbFcd4Wz2as9Poueijs5J3zy2asUGLyjJ1wMUdsynfmDvPYFZcEZsae36x7dnl03TL5aaE75Zq1boS/vMollPfRoO6jTd51K3XVpe6/fhhrXn0W/efZAgEWs3v2P6rVHxqZfw6/cHah+5Od9QwaRgr2r48avorbl3FW+V7ll3+7XsqaKFfEnr31fk1cyJNIoffJjO+dmD4Hef78+GpKu+2NT4/stv1Vmcz1OnXChKmWURuzqs0/29lfVYuOSNOOWRThEVyxeKHXieurWY9X/35/Sc/QpkmpZh/ThztN3xwYFvI/zdQvVnDg89hk89Tt1YzvRU9SG8UDqm02LdfzYvuozyi0dVeR1HchlvfGaW8ZLi6eF2P3eq5zDO+T4xKbE9pjJNwVl+4QmmyYnqTKCwAPX5nt'
@@ -103,12 +110,54 @@ def pick_read(s, C, k):
         for e, G_, dd in cands:
             if _clean(G_, conf(dd)): return e, G_, dd
     return cands[0]
-cap = cv2.VideoCapture(a.video); N = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-cap.set(cv2.CAP_PROP_POS_FRAMES, a.start); end = N if a.count == 0 else min(N, a.start + a.count)
-K = None; PREV = []; out = []; partial = {}
-for fi in range(a.start, end):
-    ok, f = cap.read()
-    if not ok: break
+import os as _os, shutil as _sh, subprocess as _sp, json as _json
+IMG_EXT = ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp', '.dpx')
+def probe(path):
+    """-> (nombre d'images, cadence, largeur, hauteur, mode de lecture)"""
+    if _os.path.isdir(path):
+        files = sorted(f for f in _os.listdir(path) if f.lower().endswith(IMG_EXT))
+        im = cv2.imread(_os.path.join(path, files[0])); return len(files), a.fps, im.shape[1], im.shape[0], 'dir'
+    if a.reader in ('auto', 'cv'):
+        c = cv2.VideoCapture(path); ok, f0 = c.read()
+        if ok: return int(c.get(cv2.CAP_PROP_FRAME_COUNT)), float(c.get(cv2.CAP_PROP_FPS) or 24), f0.shape[1], f0.shape[0], 'cv'
+    if a.reader in ('auto', 'ffmpeg') and _sh.which('ffprobe') and _sh.which('ffmpeg'):
+        j = _json.loads(_sp.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate,nb_frames,duration:format=duration',
+                                 '-of', 'json', path], capture_output=True, text=True).stdout)
+        st = j['streams'][0]; num, den = st['r_frame_rate'].split('/'); fps = float(num) / float(den)
+        dur = float(st.get('duration') or j['format']['duration']); n = int(st['nb_frames']) if str(st.get('nb_frames', '')).isdigit() else int(round(dur * fps))
+        return n, fps, int(st['width']), int(st['height']), 'ffmpeg'
+    raise SystemExit("impossible de lire cette source (vidéo AV1 sans ffmpeg installé ? voir l'aide)")
+def frames(path, start, end, info):
+    """images BGR de start à end - 1"""
+    n, fps, w, h, mode = info
+    if mode == 'dir':
+        files = sorted(f for f in _os.listdir(path) if f.lower().endswith(IMG_EXT))
+        for i in range(start, end):
+            im = cv2.imread(_os.path.join(path, files[i]))
+            if im is None: return
+            yield i, im
+    elif mode == 'cv':
+        c = cv2.VideoCapture(path); c.set(cv2.CAP_PROP_POS_FRAMES, start)
+        for i in range(start, end):
+            ok, f = c.read()
+            if not ok: return
+            yield i, f
+    else:
+        p = _sp.Popen(['ffmpeg', '-v', 'error', '-ss', f'{start / fps:.6f}', '-i', path, '-map', '0:v:0', '-frames:v', str(end - start),
+                       '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], stdout=_sp.PIPE, bufsize=w * h * 3)
+        for i in range(start, end):
+            buf = p.stdout.read(w * h * 3)
+            if len(buf) < w * h * 3: break
+            yield i, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+        p.stdout.close(); p.wait()
+INFO = probe(a.video); N = INFO[0]
+if a.probe: print(_json.dumps(INFO)); raise SystemExit(0)
+end = N if a.count == 0 else min(N, a.start + a.count)
+if a.preview: _os.makedirs(a.preview, exist_ok=True)
+K = a.orient; PREV = []; out = []; partial = {}
+for fi, f in frames(a.video, a.start, end, INFO):
+    if a.preview:
+        pw = a.preview_width; cv2.imwrite(_os.path.join(a.preview, f'f_{fi:06d}.jpg'), cv2.resize(f, (pw, max(2, int(round(f.shape[0] * pw / f.shape[1] / 2)) * 2)), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 82])
     g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32); Hh, Ww = g.shape; sc = Hh / 2160
     x0, x1 = int(a.x0 * Ww), int(a.x1 * Ww); s = g[:, x0:x1]
     th = (s > np.percentile(s, 97) * 0.9).astype(np.uint8)
@@ -155,7 +204,9 @@ for fi in range(a.start, end):
 
 
 
+if a.save_orient and K is not None: open(a.save_orient, 'w').write(str(int(K)))
 full=[o for o in out if o[1]==0]
+if not full and a.preview: np.savez_compressed(a.out, grids=np.zeros((0, 19, 38), np.uint8), conf=np.zeros((0, 19, 38), np.float32), frame=np.zeros(0, int), kind=np.zeros(0, int), q=np.zeros(0)); raise SystemExit(0)
 if not full: raise SystemExit("aucun bloc SR-D trouvé (bande mal cadrée ? vidéo AV1 illisible par OpenCV ? voir l'aide)")
 stitched=[]
 if _B is not None and partial and not a.no_stitch:

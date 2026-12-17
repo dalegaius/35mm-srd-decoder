@@ -6,12 +6,17 @@ Inputs (any mix): folders of images, image files (JPEG, PNG, TIFF, or camera RAW
 or .npy arrays (n, 19, 38). Blocks seen in several overlapping photos are merged automatically.
 Output: <out>_5.1.wav (L R C LFE Ls Rs), <out>_stereo.wav, <out>_centre.wav, 48 kHz 16-bit.
 """
+import os as _os
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): _os.environ.setdefault(_v, '1')      # one thread per process: the processes are the parallelism
+
 import argparse, os, sys, wave, numpy as np
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from collections import Counter
 from srd import blocks, decoder
 
 def _read_image(path):
+    import cv2
+    cv2.setNumThreads(1)        # one thread per worker process, or the workers fight each other for the cores
     from srd import images
     try: return path, images.grids_from_image(path), None
     except Exception as e: return path, [], str(e)
@@ -55,16 +60,23 @@ def level(audio, st, mode='loud'):
         return np.where(a > 0.7, np.sign(y) * (0.7 + 0.29 * np.tanh((a - 0.7) / 0.29)), y)
     return f, gain
 
-def write_wav(path, x):
+BITS = 24      # sample size of the WAV files written (16 or 24)
+
+def write_wav(path, x, bits=None):
     x = np.atleast_2d(x)
     with wave.open(path, 'wb') as w:
-        w.setnchannels(x.shape[0]); w.setsampwidth(2); w.setframerate(48000)
-        w.writeframes((np.clip(x, -1, 1).T * 32767).astype('<i2').tobytes())
+        w.setnchannels(x.shape[0]); w.setsampwidth(3 if (bits or BITS) == 24 else 2); w.setframerate(48000)
+        if (bits or BITS) == 24:
+            v = np.ascontiguousarray(np.round(np.clip(x, -1, 1).T * 8388607).astype('<i4'))
+            w.writeframes(v.view(np.uint8).reshape(-1, 4)[:, :3].tobytes())
+        else:
+            w.writeframes((np.clip(x, -1, 1).T * 32767).astype('<i2').tobytes())
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('inputs', nargs='+'); ap.add_argument('-o', '--out', default='srd')
     ap.add_argument('--no-ser', action='store_true', help='disable noise reconstruction of quantization error')
+    ap.add_argument('--bits', type=int, choices=[16, 24], default=24, help='sample size of the WAV files (default 24)')
     ap.add_argument('--workers', type=int, default=None, help='parallel processes for image reading')
     ap.add_argument('--max-gap', type=int, default=8, help='missing blocks concealed by repetition up to this gap')
     ap.add_argument('--level', choices=['loud', 'peak'], default='loud',
@@ -78,6 +90,7 @@ def main():
                          'aligned. 952 reproduces the surround delay found on the DTS disc of one reel')
     ap.add_argument('--restore', action='store_true', help='optional restoration of codec artifacts (see srd/restore.py)')
     a = ap.parse_args()
+    globals()['BITS'] = a.bits
     run(a.inputs, a.out, ser=not a.no_ser, workers=a.workers, max_gap=a.max_gap, restore=a.restore,
         surround_delay=a.surround_delay, conceal=a.conceal, level_mode=a.level)
 
@@ -105,10 +118,15 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
     log(f'{len(grids)} blocks read, {len(found)} audio frames ({recovered} recovered with erasures), {skipped} non-audio/uncorrectable; reel {reel}; '
           f'{len(runs)} run(s), decoding the longest: blocks {nums[0]}..{nums[-1]} ({len(nums)} present); '
           f'modes {sorted(set(hex(v["mode"]) for v in found.values()))}, revisions {sorted(set(v["version"] for v in found.values()))}')
+    # the corrected audio frames themselves, a few megabytes: everything later work on the format needs
+    ks = [n for n in allnums]
+    np.savez_compressed(out + '_trames.npz', K=np.array(ks), B=np.array([np.asarray(found[(reel, n)]['bits'], np.int8)[:3440] for n in ks], np.int8),
+                        version=np.array([found[(reel, n)]['version'] for n in ks]), mode=np.array([found[(reel, n)]['mode'] for n in ks]), reel=reel)
+    log(f'written: {out}_trames.npz ({len(ks)} frames)')
     rng = None if a.no_ser else np.random.default_rng(0)
     if conceal == 'auto':
         conceal = 'repeat'      # measured on deliberately removed blocks: repetition keeps energy and timbre best
-    specs, last, gap, missing, holes = [], None, 0, 0, []
+    specs, last, gap, missing, holes, unknown = [], None, 0, 0, [], 0
     for n in range(nums[0], nums[-1] + 1):
         b = found.get((reel, n))
         if b is None and conceal == 'time':
@@ -118,8 +136,9 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
                 from srd import ec9
                 last = ec9.spectra(b['bits'], rng, ser)
             else:
-                last = decoder.spectra(b['bits'], rng, ser)
-            gap = 0
+                try: last = decoder.spectra(b['bits'], rng, ser)
+                except LookupError: b = None; unknown += 1          # a code the local codebooks do not hold: concealed
+        if b is not None: gap = 0
         else:
             gap += 1; missing += 1
         specs.append(last if (b is not None or gap <= max_gap) else np.zeros_like(last))
@@ -129,6 +148,7 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         log(f'timeline {len(specs)} frames, {missing} missing (rebuilt from the audio around each gap)')
     else:
         log(f'timeline {len(specs)} frames, {missing} missing (previous frame repeated)')
+    if unknown: log(f'{unknown} of the missing frames use codes the local codebooks do not hold (incomplete learned file)')
     if restore:
         from srd.restore import restore as _restore
         specs = list(_restore(np.array(specs))); log('restoration applied')

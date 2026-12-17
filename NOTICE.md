@@ -49,7 +49,8 @@ manufacturer's data is another. The second is what this split avoids. The codebo
 codes Dolby chose from statistics, with no construction rule: the part that most resembles original
 work rather than a technical fact. They stay on your machine.
 
-The aim is to need no dump at all. See `docs/STATUS.md` for how far that has gone.
+The aim is to need no dump at all. See `docs/STATUS.md` and `docs/CODEBOOKS_FROM_FILM.md` for how far that
+has gone.
 
 ## Credits
 

@@ -14,6 +14,20 @@ class tables:                      # the symbol layout comes from rules (srd/lay
         return {'outer': outer.reshape(-1), 'inner': inner.reshape(-1)}
 
 rs.init_tables(prim=0x187, generator=2, c_exp=8)
+
+# Syndromes are what the pure-Python Reed-Solomon code spends most of its time on: every decoding computes them
+# several times, one multiplication at a time. Same result with numpy, about twenty times faster. reedsolo looks
+# the function up by name each time it needs it, so replacing it here speeds up its own decoder as well.
+_GF_EXP = np.array(list(rs.gf_exp[:255]), np.uint8); _GF_LOG = np.array(list(rs.gf_log[:256]), np.int32)
+_SYN_POW = {}; _rs_syndromes = rs.rs_calc_syndromes
+def _fast_syndromes(msg, nsym, fcr=0, generator=2):
+    if generator != 2: return _rs_syndromes(msg, nsym, fcr, generator)
+    m = np.frombuffer(bytes(msg), np.uint8); key = (len(m), nsym, fcr)
+    if key not in _SYN_POW:
+        _SYN_POW[key] = ((np.arange(nsym)[:, None] + fcr) * (len(m) - 1 - np.arange(len(m)))[None, :]) % 255
+    v = _GF_EXP[(_GF_LOG[m][None, :] + _SYN_POW[key]) % 255]; v[:, m == 0] = 0
+    return [0] + np.bitwise_xor.reduce(v, axis=1).tolist()
+rs.rs_calc_syndromes = _fast_syndromes
 _addr = lambda a: ((int(a) - 1) // 38, (int(a) - 1) % 38)
 
 ERASURE_STEP = 2      # erasure counts tried: 2, 4, ... ; set to 4 for speed on large batches
@@ -71,6 +85,25 @@ def correct_single(grid, conf=None):
 def _syn0(cw):
     return max(rs.rs_calc_syndromes(cw, 20, fcr=120, generator=2)) == 0
 
+_FAST = None
+def all_clean(g):
+    """True if the 8 outer and the 3 inner codewords of this grid all have zero syndromes. Computed with numpy
+    in one go: a block read without error, the usual case, is then checked in a fraction of a millisecond instead
+    of going through the pure-Python Reed-Solomon code."""
+    global _FAST
+    if _FAST is None:
+        t = tables.load(); ex = np.array(list(rs.gf_exp[:255]), np.uint8); lg = np.array(list(rs.gf_log[:256]), np.int32)
+        oi = t['outer'].reshape(8, 87).astype(np.int64) - 1                     # absent symbol -> -1, read as the last cell, as below
+        ii = t['inner'].reshape(3, 177).astype(np.int64) - 1
+        j = np.arange(20)[:, None] + 120
+        _FAST = (ex, lg, oi, ii, (j * (86 - np.arange(87))[None, :]) % 255, (j * (176 - np.arange(177))[None, :]) % 255)
+    ex, lg, oi, ii, p87, p177 = _FAST; f = g.reshape(-1)
+    wo = f[oi]; wi = np.where(ii >= 0, f[np.maximum(ii, 0)], 0).astype(np.uint8)
+    for w, pw in ((wo, p87), (wi, p177)):
+        v = ex[(lg[w][:, None, :] + pw[None, :, :]) % 255]; v[np.broadcast_to((w == 0)[:, None, :], v.shape)] = 0
+        if np.bitwise_xor.reduce(v, axis=2).any(): return False
+    return True
+
 def correct(grid, conf=None, rounds=3):
     """Product-code decoding: outer RS(87,67) x 8 and inner RS(177,157) x 3, repeated in turn. A codeword that
     decodes fixes its bytes (they become fully trusted), which lowers the error count of the codewords crossing
@@ -79,6 +112,7 @@ def correct(grid, conf=None, rounds=3):
     Returns (grid, outer_ok, inner_ok, erasures_used), where outer_ok / inner_ok count the codewords that are
     consistent ON THE FINAL GRID (see the end of the function): 8 and 3 together mean the whole block is
     self-consistent, which a miscorrected codeword cannot fake."""
+    if all_clean(grid): return grid.copy(), 8, 3, 0          # read without error: nothing to correct
     t = tables.load(); g = grid.copy(); eras = 0
     c = None if conf is None else np.array(conf, np.float32).copy()
     outer = [[_addr(a) for a in t['outer'][k * 87:(k + 1) * 87]] for k in range(8)]
@@ -150,10 +184,11 @@ def block_number(g):
     lower, middle, upper = int(g[11, 25]), int(g[11, 27]), int(g[11, 26])
     return ((upper & 3) << 16) | (middle << 8) | lower, upper >> 2
 
-def audio_bits(grid, conf=None):
+def audio_bits(grid, conf=None, info=None):
     """-> dict(block, reel, version, bits) or None for non-audio / uncorrectable blocks.
     Blocks that needed erasures are kept only if all 11 codewords decode and the frame validates."""
     g, ok, iok, eras = correct(grid, conf)
+    if info is not None: info['clean'] = (ok == 8 and iok == 3)      # for callers that try several reads of a block
     if ok < 8 or iok < 3: return None           # the whole block must be self-consistent (all 11 codewords)
     w = dewhiten(frame_words(g))
     if (w[1] >> 8) not in (9, 11) or w[0] not in (0x8000, 0x4000, 0x0000):
@@ -168,4 +203,5 @@ def audio_bits(grid, conf=None):
     bn, reel = block_number(g)
     raw = frame_words(g, 235)
     audio_no = ((int(raw[218]) >> 8 & 3) << 16) | ((int(raw[218]) & 0xFF) << 8) | (int(raw[219]) & 0xFF)
-    return dict(block=bn, audio_block=audio_no, reel=reel, recovered=bool(eras), mode=int(w[0]), version=int(w[1] >> 8), bits=bits, inner_ok=iok)
+    return dict(block=bn, audio_block=audio_no, reel=reel, recovered=bool(eras), mode=int(w[0]), version=int(w[1] >> 8), bits=bits, inner_ok=iok, grid=g,
+                fixed=int((np.asarray(g) != np.asarray(grid)).sum()))      # bytes the correction changed

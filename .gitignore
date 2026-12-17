@@ -1,14 +1,20 @@
-# Dolby firmware data: never commit. Regenerate with tools/extract_tables.py from your own dump.
+# Codebooks read from your own hardware: never commit. Regenerate with tools/extract_tables.py.
+codebooks.npz
 tables.npz
 *.bin
 *.BIN
 
 # Audio and film material
 *.wav
+*.m4a
 *.npy
 *.npz
+!srd/template.npz
 *.srd
 *.aue
+*.dng
+*.DNG
+srd_decoded/
 
 __pycache__/
 *.pyc

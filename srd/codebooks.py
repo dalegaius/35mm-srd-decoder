@@ -12,7 +12,9 @@ file, codebooks.npz, holding two arrays:
 
 Band groups: bands 0-4, 5-8, 9-11, 12-14, 15-17, 18-19.
 The file can be produced by tools/extract_tables.py from a dump of hardware you own. Any other way of obtaining
-the same codes (for instance learning them from film and a reference soundtrack) gives the same file.
+the same codes (for instance learning them from film and a reference soundtrack, see docs/CODEBOOKS_FROM_FILM.md)
+gives the same file. A learned file can be incomplete: a codebook never met has all its lengths at 0, and a frame
+that needs it raises Missing; the tools then treat that block as unreadable and conceal it.
 Revision 9 needs none of this.
 """
 import os
@@ -27,6 +29,10 @@ _NEED = ('The EC11 mantissa codebooks are missing (codebooks.npz).\n\n'
          'See NOTICE.md for why it works this way.')
 _C = None
 _LUT = {}
+
+
+class Missing(LookupError):
+    """a frame uses a code the local file does not hold (a file learned from film can be incomplete)"""
 
 
 def path():
@@ -53,9 +59,7 @@ def _table(entries, values):
         if l == 0: continue
         for k in range(1 << (P - l)):
             vals[(c << (P - l)) + k] = v; lens[(c << (P - l)) + k] = int(l)
-    if any(l == 0 for l in lens):
-        raise SystemExit('codebooks.npz: a codebook is not a complete prefix code')
-    return P, vals, lens
+    return P, vals, lens                                 # a length of 0 marks a code the file does not hold
 
 
 def huffman(band, levels):
@@ -63,6 +67,7 @@ def huffman(band, levels):
     key = (GROUP[band], levels)
     if key not in _LUT:
         e = _load()[0][GROUP[band], SIZES.index(levels), :levels]
+        if not e[:, 0].any(): raise Missing(f'codebook for band group {GROUP[band]}, {levels} levels')
         _LUT[key] = _table([tuple(x) for x in e], [(2 * i - (levels - 1)) / levels for i in range(levels)])
     return _LUT[key]
 
@@ -72,5 +77,6 @@ def pairs(band):
     key = (GROUP[band], 3)
     if key not in _LUT:
         e = _load()[1][GROUP[band]]
+        if not e[:, 0].any(): raise Missing(f'pair codebook for band group {GROUP[band]}')
         _LUT[key] = (4, [((int(k) // 3 - 1) * 2 / 3, (int(k) % 3 - 1) * 2 / 3) for _, k in e], [int(l) for l, _ in e])
     return _LUT[key]

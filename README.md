@@ -43,6 +43,42 @@ The result goes to a `srd_decoded` folder inside the one you chose: `name_5.1.wa
 `name_stereo.wav`, `name_centre.wav`, 48 kHz 16 bit. The window shows the current step, the elapsed time
 and an estimate of the time left.
 
+### The player
+
+```
+python srd_player.py
+```
+
+or double-click `Play SR-D (Windows).bat`. A page opens in your browser. **Open video...** and **Open image
+folder...** choose the source; another one can be opened at any time without restarting the tool (a path
+can also be pasted in the field next to the buttons, or given on the command line, or dropped on the
+launcher). The page shows the scan and plays the
+sound **decoded from its SR-D blocks**, with the block being played, its corrected dots, and the level of the
+six channels. The scan is read and decoded in parallel, a little ahead of the playhead; on a machine with
+many cores this keeps up with playback, on a small one it buffers. `Export WAV` writes the three WAV files to
+a `srd_decoded` folder next to the scan; `python srd_player.py scan.mp4 --export` does the same without the
+player, with more careful reading.
+
+On film the digital sound is printed ahead of the picture it belongs to, nominally by 26 frames. The player
+applies that advance, and the field next to the Play button changes it while playing: scans are not always
+framed the same way.
+
+A **folder of images** works as well: photographs of the track that overlap, or the frames of a scan. Give
+the folder instead of a video.
+Photographs do not follow each other at a steady pace, so time is counted in audio blocks and the picture is the
+image that holds the block being heard. The images are read in order while you watch: everything already read
+can be played, and playback waits when it catches up with the reading. `--scan` reads a folder of whole numbered film frames the way a video
+is read.
+
+**RAW photographs** (DNG and other formats built like a TIFF) usually carry a developed JPEG picture stored by
+the camera. When that picture is large enough and its blocks follow one another without a hole on the first
+images, the player reads it instead of the sensor data: about five times faster. `--raw` forces the sensor
+data, and so does `--export`. The picture can be cropped by the camera (aspect ratio setting), in which case
+it holds fewer blocks per image than the sensor data.
+
+Videos OpenCV cannot read (AV1, for instance) need `ffmpeg` on the PATH. `--x0` and `--x1` give the position
+of the SR-D track in a video when it is not near the left edge of the frame.
+
 ### The command line
 
 ```
@@ -96,6 +132,9 @@ The dump is the 128 KB flash marked **84147** on a Dolby **Cat. No. 673A** card,
 checks what it reads and writes `codebooks.npz`, a plain file (code lengths and code values, format in
 `srd/codebooks.py`) that stays on your machine and is in `.gitignore`. A `tables.npz` made by an earlier
 version of this repository can be converted with the same command.
+
+The codebooks can also be learned from film, without any dump: see `docs/CODEBOOKS_FROM_FILM.md` for the
+method and how far it has gone (most of them, from 43 seconds of one reel).
 
 Everything else is rules written in this repository. **A revision 9 print needs no dump at all.**
 Read `NOTICE.md` for why the project is built this way.

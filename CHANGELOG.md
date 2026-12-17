@@ -1,6 +1,35 @@
 # Changes
 
+## December 2026
+
+**Learning the EC11 codebooks from film: 27 of 36 structures, 485 of 523 code values**, from 43 seconds of
+one reel and its DTS disc, with no dump read at any point (`docs/CODEBOOKS_FROM_FILM.md`). Up from 13.
+New in the method: alignment of the reference without any codebook, the end of the frame as a test of a
+code tree, a local search scored by how much a code tells about the reference, and a per-channel
+re-alignment of the reference.
+
+**A second film for the codebooks** (a trailer, with a stereo MP3 as reference): the 27 structures are
+confirmed on it, one more book gets its values (22 books, 487 of 523 codes), and a test on random halves of
+the data tells which books can be trusted without any dump. `docs/FORMAT.md` documents the filler words this
+print puts at the end of its frames.
+
+**The decoder accepts an incomplete `codebooks.npz`.** A frame that needs a code the file does not hold is
+treated as unreadable and concealed, in `srd_decode.py`, `srd_photos.py` and the player.
+
 ## November 2026
+
+**WAV files in 24 bits** by default (`--bits 16` for the previous size), in all tools.
+
+**Player: bytes corrected** in the block being played, next to "decoded".
+
+**Player: sources are opened from the page.** Two buttons, *Open video...* and *Open image folder...*, and a
+path field. Opening another source stops the decoding of the previous one; the tool no longer has to be
+restarted. Starting the tool a second time (or dropping a file on the launcher while it runs) opens the
+source in the player already running.
+
+**Player: RAW photographs read from the picture the camera stored in them** when it is large enough and
+loses no block (`srd/images.py: read_raw_preview`), about five times faster than the sensor data. `--raw`
+turns it off.
 
 **Revision 9 (EC9) is decoded**, with no data from any hardware dump (`srd/ec9.py`).
 
@@ -34,6 +63,9 @@ blocks cut between two frames.
 Missing blocks are concealed by repeating the previous one.
 
 **Mode word 0x0000** (seen on a 1999 trailer) is accepted alongside 0x4000 and 0x8000.
+
+**Player.** `srd_player.py` plays a film scan with the sound decoded from its blocks, in the browser, decoding
+ahead of the playhead in parallel, and exports WAV files.
 
 **Window.** `srd_gui.py` picks the right tools for the folder's contents and shows progress and an
 estimate of the time left.

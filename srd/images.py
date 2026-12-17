@@ -211,3 +211,67 @@ def grids_from_image(path):
         if ok == 8: hint = hint or h
         if grid is not None and ok >= 4: out.append((grid, conf))
     return out
+
+
+def read_raw_fast(path, preview=1280):
+    """A camera RAW file, without developing it: -> (luminance float32 at full resolution, 0..255; small BGR preview).
+    Each sensor site is white-balanced and the result smoothed over 2 x 2 sites, which gives a clean luminance
+    for a subject as neutral as a soundtrack, several times faster than a full development."""
+    import rawpy
+    with rawpy.imread(path) as r:
+        a = r.raw_image_visible.astype(np.float32); pat = np.array(r.raw_pattern); wb = list(r.camera_whitebalance); bl = list(r.black_level_per_channel)
+        g = wb[1] if wb[1] > 0 else 1.0; half = {}
+        for i in range(2):
+            for j in range(2):
+                c = int(pat[i, j]); k = (wb[c] if wb[c] > 0 else g) / g
+                a[i::2, j::2] -= bl[c] if c < len(bl) else bl[0]; a[i::2, j::2] *= k
+                half.setdefault('RGBG'[c] if c < 4 else 'G', a[i::2, j::2])
+    lum = cv2.blur(a, (2, 2)); top = float(np.percentile(lum[::16, ::16], 99.9)) or 1.0
+    lum *= 255.0 / top; np.clip(lum, 0, 255, out=lum)
+    h = min(x.shape[0] for x in half.values()); w = min(x.shape[1] for x in half.values()); st = max(1, int(max(h, w) // preview))
+    bgr = np.stack([half.get(ch, half['G'])[:h:st, :w:st] for ch in 'BGR'], -1) / top
+    pv = (np.clip(bgr, 0, 1) ** 0.45 * 255).astype(np.uint8)
+    return lum, pv
+
+
+def embedded_jpeg(path):
+    """The largest JPEG picture stored inside a RAW file built like a TIFF (DNG, NEF, ARW, CR2, PEF...): cameras
+    put a developed preview there, often at nearly full size. -> bytes, or None."""
+    import struct
+    try:
+        with open(path, 'rb') as f:
+            h = f.read(8)
+            if h[:4] not in (b'II*\x00', b'MM\x00*'): return None
+            bo = '<' if h[:2] == b'II' else '>'; best = None; todo = [struct.unpack(bo + 'I', h[4:8])[0]]; seen = 0
+            while todo and seen < 24:
+                off = todo.pop(0); seen += 1
+                if not off: continue
+                f.seek(off); n = struct.unpack(bo + 'H', f.read(2))[0]; raw = f.read(12 * n + 4); t = {}
+                if len(raw) < 12 * n + 4: continue
+                for i in range(n):
+                    tag, typ, cnt = struct.unpack(bo + 'HHI', raw[12 * i:12 * i + 8]); val = raw[12 * i + 8:12 * i + 12]
+                    if tag in (259, 273, 279, 513, 514) and cnt == 1 and typ in (3, 4): t[tag] = struct.unpack(bo + ('H' if typ == 3 else 'I'), val[:2 if typ == 3 else 4])[0]
+                    if tag == 330 and typ in (4, 13):                 # sub-images
+                        if cnt == 1: todo.append(struct.unpack(bo + 'I', val)[0])
+                        else:
+                            f.seek(struct.unpack(bo + 'I', val)[0]); todo += list(struct.unpack(bo + '%dI' % cnt, f.read(4 * cnt)))
+                todo.append(struct.unpack(bo + 'I', raw[-4:])[0])
+                for o, ln in ((t.get(273), t.get(279)) if t.get(259) in (6, 7) else (None, None), (t.get(513), t.get(514))):
+                    if o and ln and (best is None or ln > best[1]): best = (o, ln)
+            if best is None: return None
+            f.seek(best[0]); b = f.read(best[1])
+            return b if b[:2] == b'\xff\xd8' else None          # a real JPEG (the sensor data itself can be stored as lossless JPEG)
+    except Exception:
+        return None
+
+
+def read_raw_preview(path, min_width=3000):
+    """The developed preview a camera stores in its RAW file, when it is large enough to read the dots: read in a
+    tenth of the time the sensor data takes. The preview can be cropped (aspect ratio chosen on the camera) and is
+    8-bit JPEG: the caller checks that the blocks are all there. -> (luminance float32, small BGR preview) or None."""
+    b = embedded_jpeg(path)
+    if b is None: return None
+    a = np.frombuffer(b, np.uint8); g = cv2.imdecode(a, cv2.IMREAD_GRAYSCALE)
+    if g is None or g.shape[1] < min_width: return None
+    pv = cv2.imdecode(a, cv2.IMREAD_REDUCED_COLOR_4)
+    return g.astype(np.float32), pv

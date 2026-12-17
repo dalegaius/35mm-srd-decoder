@@ -19,6 +19,9 @@ Ce que fait le script, dans l'ordre :
 
 Dépendances : numpy, opencv-python, reedsolo, et le dossier srd/ du dépôt à côté de ce script.
 """
+import os as _os
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): _os.environ.setdefault(_v, '1')      # one thread per process: the processes are the parallelism
+
 import argparse, collections, csv, itertools, os, sys, time
 import numpy as np, cv2
 
@@ -81,6 +84,7 @@ def _one(v):
 
 def _init(step):
     blocks.ERASURE_STEP = step
+    cv2.setNumThreads(1)        # un fil par processus : sinon chaque processus OpenCV essaie d'occuper tous les coeurs
 
 
 def load(dirs):
@@ -112,6 +116,7 @@ def main():
     ap.add_argument('--workers', type=int, default=None, help='processus en parallèle (défaut : tous les coeurs)')
     ap.add_argument('--fast', action='store_true', help='moins d essais d effacements (2 fois plus rapide, quelques blocs en moins)')
     ap.add_argument('--no-audio', action='store_true', help='ne pas écrire les fichiers WAV')
+    ap.add_argument('--bits', type=int, choices=[16, 24], default=24, help='taille des échantillons des WAV (défaut 24)')
     ap.add_argument('--no-ser', action='store_true', help='EC11 : sans le bruit de reconstruction')
     ap.add_argument('--conceal', choices=['repeat', 'predict'], default='repeat',
                     help="blocs manquants : 'repeat' rejoue le bloc précédent (défaut), 'predict' = prédiction linéaire")
@@ -246,6 +251,7 @@ def main():
     L, R, Ls, Rs, C, LFE = audio
     g = 0.707; st = np.vstack([L + g * C + g * Ls + 0.5 * LFE, R + g * C + g * Rs + 0.5 * LFE])
     amp, gain = srd_decode.level(audio, st, a.level)
+    srd_decode.BITS = a.bits
     srd_decode.write_wav(a.out + '_5.1.wav', amp(np.vstack([L, R, C, LFE, Ls, Rs])))
     srd_decode.write_wav(a.out + '_stereo.wav', amp(st)); srd_decode.write_wav(a.out + '_centre.wav', amp(C))
     print(f'{audio.shape[1] / 48000:.1f} s de son écrites ({len(holes)} blocs masqués, gain {20 * np.log10(gain):+.1f} dB)')

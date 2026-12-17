@@ -78,9 +78,13 @@ def decode_mantissas(bits, r, rng=None, ser=True):
                 elif q[0] == 'huff':
                     P, vv, ll = codebooks.huffman(b, q[1])
                     for _ in range(2):
-                        c = _peek(bits, p, P); vals.append(vv[c]); p += ll[c]
+                        c = _peek(bits, p, P)
+                        if ll[c] == 0: raise codebooks.Missing('a code the local codebooks do not hold')
+                        vals.append(vv[c]); p += ll[c]
                 else:                                    # two three-level values in one code
-                    P, vv, ll = codebooks.pairs(b); c = _peek(bits, p, 4); vals += list(vv[c]); p += ll[c]
+                    P, vv, ll = codebooks.pairs(b); c = _peek(bits, p, 4)
+                    if ll[c] == 0: raise codebooks.Missing('a code the local codebooks do not hold')
+                    vals += list(vv[c]); p += ll[c]
             if SHRINK and q[0] != 'zero':
                 T = step(a); vals = [_shrink(v, T) for v in vals]
             if ser and rng is not None and x < 20:       # statistically enhanced reconstruction

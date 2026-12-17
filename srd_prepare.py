@@ -18,6 +18,9 @@ Options :
     --workers N       nombre de processus en parallele (par defaut : nombre de coeurs)
     --no-crops        ne garder que les valeurs des points (beaucoup plus leger, moins complet)
 """
+import os as _os
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): _os.environ.setdefault(_v, '1')      # one thread per process: the processes are the parallelism
+
 import argparse
 import csv
 import json
@@ -210,6 +213,7 @@ def process(path, out_dir, keep_crops, dih_hint):
 
 
 def _worker(args):
+    cv.setNumThreads(1)         # un fil par processus : sinon chaque processus OpenCV essaie d'occuper tous les coeurs
     path, out_dir, keep_crops, dih = args
     try:
         return process(Path(path), Path(out_dir), keep_crops, dih)

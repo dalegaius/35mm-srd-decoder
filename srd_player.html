@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SR-D player</title>
+<style>
+  :root { --bg:#0b0b0d; --panel:#141417; --line:#2e2e32; --ink:#ece8de; --dim:#807e78; --acc:#ffb02e; --red:#e85446; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, "Segoe UI", Inter, sans-serif; }
+  main { max-width:1180px; margin:0 auto; padding:20px 16px 40px; }
+  header { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; margin-bottom:12px; }
+  h1 { font-size:20px; margin:0; font-weight:700; letter-spacing:.01em; }
+  .tag { color:var(--acc); font-size:12px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+  #name { color:var(--dim); font-size:13px; overflow-wrap:anywhere; }
+  .stage { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:16px; }
+  @media (max-width:860px) { .stage { grid-template-columns:1fr; } }
+  #pic { width:100%; display:block; background:#000; border:1px solid var(--line); aspect-ratio:16/9; }
+  .side { background:var(--panel); border:1px solid var(--line); padding:14px; display:flex; flex-direction:column; gap:12px; }
+  .label { color:var(--dim); font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+  #block { font:700 34px/1.1 ui-monospace, "DejaVu Sans Mono", Consolas, monospace; font-variant-numeric:tabular-nums; }
+  #blockinfo { color:var(--dim); font:13px ui-monospace, Consolas, monospace; min-height:18px; }
+  #blockinfo.bad, #block.bad { color:var(--red); }
+  #dots { width:132px; height:132px; image-rendering:pixelated; border:1px solid var(--line); background:#1a1a1d; }
+  .row { display:flex; gap:14px; align-items:flex-end; }
+  #meters { height:132px; width:124px; flex:none; }
+  .bar { margin-top:14px; }
+  #timeline { width:100%; height:26px; display:block; cursor:pointer; border:1px solid var(--line); background:#101012; }
+  .controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+  button { background:var(--acc); color:#17120a; border:0; padding:9px 16px; font:700 14px system-ui, sans-serif; cursor:pointer; border-radius:2px; }
+  button.ghost { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  button:disabled { opacity:.4; cursor:default; }
+  button:focus-visible, input:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+  label { color:var(--dim); font-size:13px; display:flex; gap:6px; align-items:center; }
+  input[type=number] { width:70px; background:#101012; color:var(--ink); border:1px solid var(--line); padding:6px; font:14px ui-monospace, Consolas, monospace; }
+  #path { flex:1; min-width:240px; background:#101012; color:var(--ink); border:1px solid var(--line); padding:8px; font:13px ui-monospace, Consolas, monospace; }
+  .source { border-top:1px solid var(--line); padding-top:12px; }
+  #time { font:14px ui-monospace, Consolas, monospace; font-variant-numeric:tabular-nums; min-width:150px; }
+  #msg { margin-top:12px; color:var(--dim); font-size:13px; min-height:20px; overflow-wrap:anywhere; }
+  #msg.err { color:var(--red); }
+  .legend { display:flex; gap:16px; color:var(--dim); font-size:12px; margin-top:6px; flex-wrap:wrap; }
+  .sw { display:inline-block; width:10px; height:10px; margin-right:5px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<main>
+  <header><span class="tag">Dolby Digital on 35 mm film</span><h1>SR-D player</h1><span id="name"></span></header>
+  <div class="stage">
+    <canvas id="pic" width="1280" height="720"></canvas>
+    <div class="side">
+      <div><div class="label">Now playing</div><div id="block">BLOCK ----</div><div id="blockinfo">reading the scan...</div></div>
+      <div class="row">
+        <div><canvas id="dots" width="76" height="76"></canvas><div class="label" style="margin-top:6px">corrected dots</div></div>
+        <canvas id="meters" width="130" height="152"></canvas>
+      </div>
+      <div class="label" id="stats"></div>
+    </div>
+  </div>
+  <div class="bar">
+    <canvas id="timeline" width="1148" height="26"></canvas>
+    <div class="legend"><span><i class="sw" style="background:#ffb02e"></i>decoded</span><span><i class="sw" style="background:#6b5a34"></i>in progress</span><span><i class="sw" style="background:#101012;border:1px solid #2e2e32"></i>not yet</span><span><i class="sw" style="background:#e85446"></i>failed</span></div>
+  </div>
+  <div class="controls">
+    <button id="play" disabled>Play</button>
+    <span id="time">0:00.0 / 0:00.0</span>
+    <label>Sound leads picture by <input id="adv" type="number" step="0.5" value="26"> frames</label>
+    <label>Volume <input id="vol" type="range" min="0" max="1.5" step="0.01" value="1"></label>
+    <button id="export" class="ghost" disabled>Export WAV</button>
+  </div>
+  <div class="controls source">
+    <button id="openfile" class="ghost">Open video...</button>
+    <button id="openfolder" class="ghost">Open image folder...</button>
+    <input id="path" type="text" placeholder="or paste the path of a video or of a folder of images, then Enter" spellcheck="false">
+    <button id="openpath" class="ghost">Open</button>
+  </div>
+  <div id="speed" class="label" style="margin-top:10px"></div>
+  <div id="detail" class="label" style="margin-top:4px;text-transform:none;letter-spacing:0;font-weight:400"></div>
+  <div id="msg"></div>
+</main>
+<script>
+"use strict";
+const BPS = 93.75, BLK = 512, RATE = 48000, CHUNK_BLOCKS = 24, LEAD = 0.2, NEED = 1.5;   // NEED: seconds decoded ahead before playing
+const $ = id => document.getElementById(id);
+const pic = $('pic'), pctx = pic.getContext('2d'), tl = $('timeline'), tctx = tl.getContext('2d');
+const mctx = $('meters').getContext('2d'), dctx = $('dots').getContext('2d');
+let st = null, actx = null, gain = null, advSet = false;
+let playing = false, buffering = false, t = 0, tStart = 0, cStart = 0;        // t: picture time in seconds
+let nextBlock = 0, nextWhen = 0, fetching = false, epoch = 0, queue = [], bufferedSec = 0, needSec = 3;     // queue: scheduled audio chunks
+const frames = new Map(); let lastDrawn = -1, lastGrid = -1, gridBusy = false;
+const peaks = [0, 0, 0, 0, 0, 0]; let photoFrame = -1, sid = null, opening = false;
+
+// Another source was opened (from this page or elsewhere): everything about the previous one is forgotten.
+function reset() {
+  if (playing) pause();
+  epoch++; t = 0; tStart = 0; frames.clear(); lastDrawn = -1; lastGrid = -1; photoFrame = -1; advSet = false; bufferedSec = 0; fetching = false;
+  peaks.fill(0); $('adv').disabled = false; $('play').disabled = true; $('export').disabled = true; $('play').textContent = 'Play';
+  $('block').textContent = 'BLOCK ----'; $('block').className = ''; $('blockinfo').textContent = 'reading the scan...'; $('blockinfo').className = '';
+  $('stats').textContent = ''; $('detail').textContent = ''; $('speed').textContent = ''; $('time').textContent = '0:00.0 / 0:00.0';
+  pctx.fillStyle = '#000'; pctx.fillRect(0, 0, pic.width, pic.height); dctx.clearRect(0, 0, 76, 76); drawMeters([0, 0, 0, 0, 0, 0]);
+}
+async function openPath(p) {
+  if (!p || opening) return; opening = true; if (playing) pause(); $('play').disabled = true; $('msg').textContent = 'Opening ' + p + ' ...'; $('msg').className = '';
+  try {
+    const r = await (await fetch('/open?path=' + encodeURIComponent(p))).json();
+    if (r.error) { $('msg').textContent = 'Cannot open: ' + r.error; $('msg').className = 'err'; holdMsg = performance.now() + 6000; }
+    else { st = null; sid = r.sid; wanted = r.sid; reset(); $('path').value = p; }
+  } catch (e) { }
+  opening = false;
+}
+async function pick(kind) {
+  if (opening) return; $('msg').textContent = 'Choose the ' + (kind === 'folder' ? 'folder' : 'file') + ' in the window that just opened (it may be behind the browser)...'; $('msg').className = ''; holdMsg = performance.now() + 600000;
+  try {
+    const r = await (await fetch('/pick?kind=' + kind)).json(); holdMsg = 0;
+    if (r.error) { $('msg').textContent = r.error; $('msg').className = 'err'; holdMsg = performance.now() + 8000; $('path').focus(); }
+    else if (r.path) openPath(r.path);
+  } catch (e) { holdMsg = 0; }
+}
+let fixedOf = { blk: -1, n: 0 };
+let holdMsg = 0, wanted = null;      // wanted: the source just asked for; older answers still on their way are ignored
+
+function fmt(s) { s = Math.max(0, s); const m = Math.floor(s / 60); return m + ':' + (s - m * 60).toFixed(1).padStart(4, '0'); }
+function adv() { const v = parseFloat($('adv').value); return isFinite(v) ? v : 26; }
+function blockAt(time) { return st.a + st.bpf * (time * st.fps - adv()); }
+function duration() { return st ? st.frames / st.fps : 0; }
+
+async function poll() {
+  try {
+    const f = st ? Math.floor(t * st.fps) : 0;
+    const r = await fetch('/status?playhead=' + f + (advSet ? '&advance=' + adv() : '')); const s = await r.json();
+    if (s.empty) { st = null; if (performance.now() > holdMsg) { $('msg').textContent = 'No source yet: open a video of a film scan, or a folder of images of the SR-D track.'; $('msg').className = ''; } setTimeout(poll, 500); return; }
+    if (opening || (wanted !== null && s.sid !== wanted && !s.empty)) { if (wanted !== null && s.sid !== wanted) wanted = null; setTimeout(poll, 300); return; }
+    wanted = null;
+    if (s.sid !== sid) { sid = s.sid; st = null; reset(); $('path').value = s.path || ''; }
+    st = s; $('name').textContent = st.name || '';
+    if (performance.now() < holdMsg) { drawTimeline(); setTimeout(poll, 500); return; }
+    if (!advSet && st.frames) { $('adv').value = st.advance; advSet = true; }
+    if (st.photos) { $('adv').value = 0; $('adv').disabled = true; }      // still images: the image shown is the one being heard
+    if (st.error && !st.ready) { $('msg').textContent = 'Error: ' + st.error; $('msg').className = 'err'; }
+    else if (!st.ready) { $('msg').textContent = 'Reading the scan and looking for the SR-D blocks...' + (st.note ? '  (' + st.note + ')' : ''); $('msg').className = ''; }
+    else {
+      $('play').disabled = false; $('export').disabled = false;
+      let m = st.export ? 'Export: ' + (st.export === 'wait' ? 'waiting for the whole scan to be decoded...' : st.export) : (buffering ? 'Buffering: ' + Math.min(needSec, bufferedSec).toFixed(1) + ' of ' + needSec.toFixed(0) + ' s decoded ahead of the playhead...' : '');
+      if (st.error) m = (m ? m + '  ' : '') + 'Some frames failed: ' + st.error;
+      if (st.note && !m) m = st.note;
+      $('msg').textContent = m; $('msg').className = '';
+      const done = (st.chunks.match(/2/g) || []).length;
+      $('stats').textContent = 'reel ' + st.reel + '  ·  ' + st.decoded + ' blocks  ·  ' + Math.round(100 * done / st.chunks.length) + '% of the scan';
+      $('detail').textContent = st.detail || '';
+      $('speed').textContent = st.photos ? (st.finished ? 'all images read' : 'reading the images at ' + (st.photo_speed ? st.photo_speed.toFixed(1) : '?') + ' x real time  ·  ' + st.workers + ' processes  ·  ' + (st.reader || '') + ' reader') : st.finished ? 'whole scan decoded' : ('decoding at ' + (st.speed ? st.speed.toFixed(1) : '?') + ' x real time' + (st.read_fps ? '  ·  video read at ' + Math.round(st.read_fps) + ' frames/s (film: ' + Math.round(st.fps) + ')' : '') + '  ·  ' + st.workers + ' processes');
+    }
+    drawTimeline();
+  } catch (e) { $('msg').textContent = 'The player lost contact with the decoder (is it still running?)'; $('msg').className = 'err'; }
+  setTimeout(poll, 500);
+}
+
+function drawTimeline() {
+  const w = tl.width, h = tl.height; tctx.fillStyle = '#101012'; tctx.fillRect(0, 0, w, h);
+  if (!st || !st.chunks) return;
+  const n = st.chunks.length, col = { '1': '#6b5a34', '2': '#ffb02e', '3': '#e85446' };
+  for (let i = 0; i < n; i++) { const c = col[st.chunks[i]]; if (!c) continue; tctx.fillStyle = c; tctx.fillRect(Math.floor(i * w / n), 6, Math.ceil(w / n), h - 12); }
+  const x = duration() ? t / duration() * w : 0; tctx.fillStyle = '#ece8de'; tctx.fillRect(Math.round(x) - 1, 0, 3, h);
+}
+
+function anchor() {            // (re)start the audio clock at picture time t
+  epoch++; queue.forEach(q => { try { q.src.stop(); } catch (e) {} }); queue = [];
+  const bf = blockAt(t); nextBlock = Math.ceil(bf);
+  cStart = actx.currentTime + LEAD; tStart = t; nextWhen = cStart + (nextBlock - bf) / BPS; fetching = false;
+}
+
+async function feed() {
+  if (!playing || fetching || buffering || !st || !st.ready) return;
+  if (nextWhen > actx.currentTime + 1.5) return;
+  fetching = true; const my = epoch, b0 = nextBlock;
+  try {
+    const r = await fetch('/pcm?sid=' + sid + '&b=' + b0 + '&n=' + CHUNK_BLOCKS);
+    if (my !== epoch) return;
+    if (r.status === 410) { fetching = false; return; }      // the source has been replaced
+    if (r.status === 202) {                       // not decoded yet: when the sound runs out, hold everything and wait
+      fetching = false;
+      if (nextWhen < actx.currentTime + 0.3) hold(); else setTimeout(feed, 250);
+      return;
+    }
+    const flags = r.headers.get('X-Flags') || '', where = (r.headers.get('X-Frames') || '').split(',').map(Number); const data = new Int16Array(await r.arrayBuffer());
+    if (my !== epoch) return;
+    if (nextWhen < actx.currentTime + 0.03) { fetching = false; anchor(); return feed(); }      // the answer came too late: start again from here
+    const n = data.length / 6, buf = actx.createBuffer(6, n, RATE);
+    for (let c = 0; c < 6; c++) { const ch = buf.getChannelData(c); for (let i = 0; i < n; i++) ch[i] = data[i * 6 + c] / 32768; }
+    const src = actx.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(nextWhen);
+    queue.push({ b0: b0, n: CHUNK_BLOCKS, when: nextWhen, data: data, flags: flags, where: where, src: src });
+    nextWhen += n / RATE; nextBlock += CHUNK_BLOCKS;
+    while (queue.length && queue[0].when + queue[0].n * BLK / RATE < actx.currentTime - 0.5) queue.shift();
+  } catch (e) { }
+  fetching = false; feed();
+}
+
+// Buffering: the picture and the sound stop, and start again only when a few seconds are ready, so that playback
+// does not stop and start all the time when decoding is slower than the film.
+function hold(keep) {            // keep: t was just set (play, seek) and must not be recomputed from the clock
+  if (!playing) return;
+  if (!keep) t = now();
+  buffering = true; epoch++; queue.forEach(q => { try { q.src.stop(); } catch (e) {} }); queue = []; fetching = false;
+  const my = epoch; waitBuffer(my);
+}
+async function waitBuffer(my) {
+  if (my !== epoch || !playing || !buffering) return;
+  let sec = 0;
+  try { const r = await fetch('/ahead?sid=' + sid + '&b=' + Math.ceil(blockAt(t))); sec = (await r.json()).seconds; } catch (e) { }
+  if (my !== epoch || !playing || !buffering) return;
+  bufferedSec = sec;
+  const sp = st.photos ? st.photo_speed : st.speed;
+  const need = (sp && sp < 1.05 && !st.finished) ? 6 : NEED;      // decoding slower than the film: take a longer run-up      // slow decoding: take a longer run-up
+  needSec = need;
+  if (sec >= Math.min(need, Math.max(0.3, duration() - t - 0.2))) { buffering = false; anchor(); feed(); return; }
+  setTimeout(() => waitBuffer(my), 300);
+}
+
+function now() { return (playing && !buffering) ? Math.max(tStart, tStart + (actx.currentTime - cStart)) : t; }
+
+function loadFrame(i) {
+  if (i < 0 || !st || i >= (st.photos ? st.images : st.frames)) return;
+  const old = frames.get(i);
+  if (old) { if (!old.failed || performance.now() - old.failed < 400) return; frames.delete(i); }      // a frame not decoded yet is asked again a little later
+  const im = new Image(); im.onerror = () => { im.failed = performance.now(); }; im.src = '/frame?sid=' + sid + '&i=' + i + '&v=' + Math.floor(performance.now()); frames.set(i, im);
+  if (frames.size > 160) { const lo = (st.photos ? Math.max(0, photoFrame) : Math.floor(t * st.fps)) - 20; for (const k of frames.keys()) if (k < lo || k > lo + 140) frames.delete(k); }
+}
+
+// The picture always sits in the same 16:9 frame, whatever the source: scaled to fit, on black. A tall narrow
+// image (a photograph of the track alone) is laid on its side, top to the left, so that it fills the width.
+function drawPic(im) {
+  const W = pic.width, H = pic.height, iw = im.naturalWidth, ih = im.naturalHeight, turn = ih > 1.5 * iw;
+  const w = turn ? ih : iw, h = turn ? iw : ih, k = Math.min(W / w, H / h);
+  pctx.setTransform(1, 0, 0, 1, 0, 0); pctx.fillStyle = '#000'; pctx.fillRect(0, 0, W, H);
+  pctx.imageSmoothingQuality = 'high'; pctx.translate(W / 2, H / 2);
+  if (turn) pctx.rotate(-Math.PI / 2);
+  pctx.drawImage(im, -iw * k / 2, -ih * k / 2, iw * k, ih * k); pctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+function tick() {
+  requestAnimationFrame(tick);
+  if (st && !st.ready && st.frames) {       // nothing decoded (yet): still show what the source looks like
+    loadFrame(0); const i0 = frames.get(0);
+    if (i0 && i0.complete && i0.naturalWidth && lastDrawn !== 0) { drawPic(i0); lastDrawn = 0; }
+  }
+  if (!st || !st.ready) return;
+  t = now();
+  if (playing && t >= duration()) { pause(); t = duration(); }
+  let f = Math.min(st.frames - 1, Math.floor(t * st.fps));
+  if (st.photos) {                        // still images: show the image that holds the block being heard
+    if (actx) {
+      const cc = actx.currentTime;
+      for (const x of queue) if (cc >= x.when && cc < x.when + x.n * BLK / RATE) {
+        const w = x.where[Math.floor((cc - x.when) * RATE / BLK)]; if (w >= 0) photoFrame = w; break;
+      }
+    }
+    f = photoFrame >= 0 ? photoFrame : 0;
+  }
+  for (let k = 0; k < (st.photos ? 4 : 10); k++) loadFrame(f + k);
+  let d = f; while (d > f - 6 && !(frames.get(d) && frames.get(d).complete && frames.get(d).naturalWidth)) d--;
+  const im = frames.get(d);
+  if (im && im.complete && im.naturalWidth && d !== lastDrawn) {
+    drawPic(im); lastDrawn = d;
+  }
+  $('time').textContent = fmt(t) + ' / ' + fmt(duration());
+  // what is being heard right now
+  let q = null; const c = actx ? actx.currentTime : 0;
+  for (const x of queue) if (c >= x.when && c < x.when + x.n * BLK / RATE) { q = x; break; }
+  const lv = [0, 0, 0, 0, 0, 0];
+  if (q && playing && !buffering) {
+    const s = Math.floor((c - q.when) * RATE), k = Math.floor(s / BLK), blk = q.b0 + k, ok = q.flags[k] === '1';
+    $('block').textContent = 'BLOCK ' + blk; $('block').className = ok ? '' : 'bad';
+    $('blockinfo').textContent = ok ? ('decoded' + (fixedOf.blk === blk ? '  ·  ' + (fixedOf.n ? fixedOf.n + ' bytes corrected' : 'read without error') : '')) : 'unreadable: concealed'; $('blockinfo').className = ok ? '' : 'bad';
+    if (ok && blk !== lastGrid && !gridBusy) showGrid(blk);
+    const n = Math.min(1024, q.data.length / 6 - s);
+    for (let ch = 0; ch < 6; ch++) { let e = 0; for (let i = 0; i < n; i++) { const v = q.data[(s + i) * 6 + ch] / 32768; e += v * v; } lv[ch] = n > 0 ? Math.sqrt(e / n) : 0; }
+  } else if (buffering) { $('blockinfo').textContent = 'buffering...'; $('blockinfo').className = ''; }
+  else if (!playing) { $('blockinfo').textContent = 'ready: press Play'; $('blockinfo').className = ''; }
+  drawMeters(lv);
+}
+
+async function showGrid(blk) {
+  gridBusy = true; lastGrid = blk;
+  try {
+    const r = await fetch('/grid?sid=' + sid + '&b=' + blk);
+    if (r.ok) {
+      const j = await r.json(); fixedOf = { blk: blk, n: j.fixed || 0 }; const g = Uint8Array.from(atob(j.grid), ch => ch.charCodeAt(0)), img = dctx.createImageData(76, 76);
+      for (let row = 0; row < 19; row++) for (let col = 0; col < 38; col++) {
+        const v = g[row * 38 + col];
+        for (let bit = 0; bit < 8; bit++) {
+          const x = col * 2 + (bit >> 2), y = row * 4 + (bit & 3), on = (v >> bit) & 1, o = (y * 76 + x) * 4, lum = on ? 232 : 26;
+          img.data[o] = lum; img.data[o + 1] = lum; img.data[o + 2] = lum; img.data[o + 3] = 255;
+        }
+      }
+      dctx.putImageData(img, 0, 0);
+    }
+  } catch (e) { }
+  gridBusy = false;
+}
+
+function drawMeters(lv) {
+  const order = [['L', 0], ['C', 2], ['R', 1], ['Ls', 4], ['Rs', 5], ['LFE', 3]], w = 130, h = 152, bw = 15, gap = 7, top = 4, bot = 18;
+  mctx.clearRect(0, 0, w, h); mctx.font = '10px system-ui, sans-serif'; mctx.textAlign = 'center';
+  order.forEach(([name, ch], i) => {
+    const db = 20 * Math.log10(lv[ch] + 1e-9), v = Math.min(1, Math.max(0, (db + 54) / 48)); peaks[ch] = Math.max(v, peaks[ch] - 0.03);
+    const x = i * (bw + gap), H = h - top - bot, y = Math.round(H * peaks[ch]);
+    mctx.fillStyle = '#1e1e21'; mctx.fillRect(x, top, bw, H); mctx.fillStyle = '#ffb02e'; mctx.fillRect(x, top + H - y, bw, y);
+    mctx.fillStyle = '#807e78'; mctx.fillText(name, x + bw / 2, h - 5);
+  });
+}
+
+function play() {
+  if (!st || !st.ready) return;
+  if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: RATE }); gain = actx.createGain(); gain.gain.value = parseFloat($('vol').value); gain.connect(actx.destination); }
+  actx.resume(); if (t >= duration() - 0.05) t = 0;
+  playing = true; $('play').textContent = 'Pause'; hold(true);
+}
+function pause() { t = now(); playing = false; buffering = false; epoch++; queue.forEach(q => { try { q.src.stop(); } catch (e) {} }); queue = []; $('play').textContent = 'Play'; }
+function seek(time) { photoFrame = -1; const was = playing; if (was) { playing = false; epoch++; queue.forEach(q => { try { q.src.stop(); } catch (e) {} }); queue = []; } t = Math.min(Math.max(0, time), duration()); lastDrawn = -1; if (was) { playing = true; hold(true); } }
+
+$('play').onclick = () => playing ? pause() : play();
+tl.onclick = e => { if (st && st.ready) { const r = tl.getBoundingClientRect(); seek((e.clientX - r.left) / r.width * duration()); } };
+$('adv').onchange = () => { if (playing && !buffering) { t = now(); anchor(); feed(); } };
+$('vol').oninput = () => { if (gain) gain.gain.value = parseFloat($('vol').value); };
+$('export').onclick = async () => { $('export').disabled = true; try { await fetch('/export'); } catch (e) { } setTimeout(() => { $('export').disabled = false; }, 3000); };
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space') { e.preventDefault(); playing ? pause() : play(); }
+  if (e.code === 'ArrowLeft') seek(now() - 5); if (e.code === 'ArrowRight') seek(now() + 5);
+});
+$('openfile').onclick = () => pick('file'); $('openfolder').onclick = () => pick('folder');
+$('openpath').onclick = () => openPath($('path').value.trim());
+$('path').onkeydown = e => { if (e.key === 'Enter') openPath($('path').value.trim()); };
+setInterval(feed, 100); poll(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>

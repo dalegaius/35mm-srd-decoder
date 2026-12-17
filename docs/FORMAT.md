@@ -176,3 +176,20 @@ a level of exactly zero can be sent.
 | Mantissa order | all DCT, then all DST | one pass, alternating |
 | Coupling level | 5 + 5 bits | 4 + 4 bits, exponent offset per channel |
 | Layout | fixed | varies from frame to frame |
+
+## End of the frame: padding and filler
+
+After its last mantissa a frame is padded. Two forms have been seen in revision 11:
+
+- **Zeros** up to the end (mode word 0x8000, *Star Wars: Episode III*). The last mantissa then ends 0 to 8 bits
+  after the last non-zero bit of the frame.
+- **Filler words** (mode word 0x4000, an extract of a trailer). The frame ends with 2 to 25 sixteen-bit words taken from
+  0x8400, 0xC400 and 0x0400, aligned on the end of the frame, with zeros between the mantissas and these words.
+  Frames that are nearly empty (the mantissas end before half the frame) also carry one fixed block of 32 words,
+  from 0x82E2 to 0x2E7E, placed 9 zero words before the filler; it is the same in all 431 such frames of the
+  sample. What these words mean is not known. The decoder does not need them: it stops after the last mantissa.
+
+This matters for learning the codebooks (`CODEBOOKS_FROM_FILM.md`): the test "the frame ends just after its
+last data bit" has to remove the filler first. With that done, the 27 codebook structures learned from the
+*Star Wars* reel read 1,918 of 1,924 frames of the trailer to the right place, which is an independent check of
+those structures on another film.

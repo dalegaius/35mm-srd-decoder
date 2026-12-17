@@ -64,7 +64,10 @@ on time. `--surround-delay 952` reproduces it; it is off by default.
 | The 36 mantissa codebooks of revision 11 | **a local `codebooks.npz`. The last obstacle.** |
 
 The codebooks can be recovered without any dump, from film plus a reference soundtrack of the same
-reel: the reference says roughly which level each code must give, and the prefix tree is rebuilt from
-thousands of frames, one codebook at a time. On 43 seconds of film this gave 13 of the 36 codebooks,
-all 13 with exactly the right codes. The rest need more film: the rarer quantizers do not occur often
-enough in 43 seconds. This work is not in the repository yet.
+reel. On 43 seconds of film this now gives the structure of 27 of the 36 codebooks (all 27 exactly
+right when checked afterwards) and, with a second film, the right value for 487 of their 523 codes. Decoding that reel with
+the learned file sounds the same as with a dump-derived file, to better than 58 dB below peak. Seven
+codebooks never occur in those 43 seconds, two occur too rarely, and the small codebooks of the lowest
+bands only code silence there: finishing needs more film, quiet passages above all. The method and its
+limits are in `docs/CODEBOOKS_FROM_FILM.md`. The scripts are research code and are not in the
+repository yet. The decoder accepts an incomplete file: a frame that needs a missing code is concealed.
