@@ -2,6 +2,11 @@
 
 ## December 2026
 
+**A video given to the decoder is read by both readers.** `srd_decode.py scan.mp4` (or a folder of videos in
+the decoder window) runs the full search of `srd_extract_video.py`, then the player's reader, and unites their
+blocks. On a test trailer of 3,041 blocks: 2,910 decoded and 131 concealed, against 2,768 and 2,732 for each
+reading alone. `srd_player.py --export --frames-only FILE` writes the frames file without the sound.
+
 **Images cropped on one block are read.** A folder of block crops (the `blocs` folder an earlier
 `srd_prepare.py` run can leave, one small square image per block) gave less than half of its blocks, because
 the reader looks for the perforations first. A block is now searched for directly in such images: on a test of

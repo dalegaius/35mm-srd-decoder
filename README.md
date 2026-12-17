@@ -56,6 +56,7 @@ depends on what the folder holds:
 | Camera RAW/ images | `srd_prepare.py`, then `srd_photos.py`: the path that recovers the most blocks |
 | `points.npz` and `rapport.csv` from an earlier run | `srd_photos.py` only |
 | Other images (JPEG, PNG, TIFF), or `.npz` block files from the video extractor | `srd_decode.py` |
+| Video scans (MP4, MKV, MOV...) | `srd_decode.py`, once per video: each one is read twice, by two readers, and their blocks are put together |
 | `.srd` frames files from an earlier run | `srd_decode.py`: the sound again, without the images |
 
 The result goes to a `srd_decoded` folder inside the one you chose: `name_5.1.wav` (L R C LFE Ls Rs),
@@ -104,7 +105,8 @@ of the SR-D track in a video when it is not near the left edge of the frame.
 python srd_decode.py path/to/images -o myreel            # images, grid files, .npz block files
 python srd_prepare.py photos_dng -o work --no-crops      # RAW photos: read every block once
 python srd_photos.py work -o work/myreel                 # correct, combine the reads, decode
-python srd_extract_video.py scan.mkv -o blocks.npz       # film scans delivered as video
+python srd_decode.py scan.mkv -o myreel                  # a video scan: read by both readers, blocks united
+python srd_extract_video.py scan.mkv -o blocks.npz       # the first of those two readings alone
 ```
 
 `srd_decode.py` also reads 722-byte grid files such as the `output.bin` of davidferguson/dolby-srd's
@@ -135,7 +137,10 @@ photographs they appear in, so that you know what to shoot again.
 - The block finder locates and orients blocks on its own, including mirrored film.
 
 Film scans published as compressed video are a harder source: below about 98.5% of dots read correctly,
-almost no block survives the error correction. `srd_extract_video.py` handles the good ones.
+almost no block survives the error correction. Given a video, `srd_decode.py` reads it twice: with the full
+search of `srd_extract_video.py`, then with the player's reader. The two do not miss the same blocks. On a
+test trailer of 3,041 blocks, one reading left 273 holes, the other 309, and the two together 131. It takes
+about twice the time of one reading.
 
 ## Help the project: send us your frames
 

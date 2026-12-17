@@ -21,6 +21,9 @@ def _read_image(path):
     try: return path, images.grids_from_image(path), None
     except Exception as e: return path, [], str(e)
 
+VIDEO_EXT = {'.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v', '.mpg', '.mpeg', '.mxf', '.ts'}
+
+
 def load_grids(paths, workers=None, log=print):
     """-> list of (grid 19x38, confidence 19x38 or None)"""
     from srd import images
@@ -103,11 +106,31 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
     inputs = [inputs] if isinstance(inputs, str) else list(inputs)
     ready = [p for p in inputs if os.path.isfile(p) and (p.lower().endswith(frames.EXT) or p.lower().endswith('_trames.npz'))]      # frames files: no image to read
     inputs = [p for p in inputs if p not in ready]
+    videos = [p for p in inputs if os.path.isfile(p) and os.path.splitext(p)[1].lower() in VIDEO_EXT]
+    if videos:
+        # A video scan is read twice, by the two block readers of this repository: they do not miss the same
+        # blocks, and together they leave about half as many holes as either alone.
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp(prefix='srd_decode_')
+        import atexit, shutil; atexit.register(shutil.rmtree, tmp, True)
+        for i, v in enumerate(videos):
+            inputs.remove(v)
+            for title, cmd, res in (('first reading (full search on every frame)', [sys.executable, '-u', os.path.join(here, 'srd_extract_video.py'), v, '-o', os.path.join(tmp, f'a{i}.npz')], os.path.join(tmp, f'a{i}.npz')),
+                                    ('second reading (the player\'s reader)', [sys.executable, '-u', os.path.join(here, 'srd_player.py'), v, '--export', '--no-browser', '--frames-only', os.path.join(tmp, f'b{i}.srd')] + (['--workers', str(workers)] if workers else []), os.path.join(tmp, f'b{i}.srd'))):
+                log(f'{os.path.basename(v)}: {title}...')
+                pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+                for line in pr.stdout:
+                    line = line.rstrip()
+                    if line and 'Warning' not in line and not line.startswith('['): log('  ' + line)
+                pr.wait()
+                if os.path.exists(res): (ready if res.endswith('.srd') else inputs).append(res)
+                else: log(f'  this reading gave nothing (exit code {pr.returncode})')
     grids = load_grids(inputs, workers, log) if inputs else []
     found, skipped, recovered = {}, 0, 0
     for p in ready:
-        fr = frames.load(p); log(f'{os.path.basename(p)}: {len(fr)} frames')
+        fr = frames.load(p); log(f'{os.path.basename(p)}: {len(fr)} frames' if not videos else f'second reading: {len(fr)} frames')
         for b in fr: found.setdefault((b['reel'], b['audio_block']), b)
+    n_second = len(found)
     for g, conf in grids:
         b = blocks.audio_bits(g.copy(), conf)
         if b is None: skipped += 1; continue
@@ -115,6 +138,7 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         if key in found and not found[key]['recovered']: continue      # prefer a clean copy
         found[key] = b; recovered += b['recovered']
     if not found: raise SystemExit('no decodable EC11 or EC9 audio block found')
+    if videos: log(f'the two readings together: {len(found)} frames ({len(found) - n_second} more than the second reading alone)')
     reel = Counter(r for r, _ in found).most_common(1)[0][0]
     allnums = sorted(n for r, n in found if r == reel)
     runs, s = [], [allnums[0]]                       # split into continuous runs (block counter wraps at 2^18)
@@ -127,13 +151,13 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
           f'modes {sorted(set(hex(v["mode"]) for v in found.values()))}, revisions {sorted(set(v["version"] for v in found.values()))}')
     # the corrected audio frames themselves, a few megabytes: everything later work on the format needs
     ks = [n for n in allnums]
-    if grids:                                         # nothing new to write when the input was a frames file
+    if grids or videos:                               # nothing new to write when the input was a frames file
         fp = frames.save(out, ks, [np.asarray(found[(reel, n)]['bits'], np.int8)[:3440] for n in ks],
                          [found[(reel, n)]['version'] for n in ks], [found[(reel, n)]['mode'] for n in ks], reel)
         log(f'written: {fp} ({len(ks)} frames)')
     if any(found[(reel, n)]['version'] != 9 for n in allnums):
         from srd import codebooks
-        if not codebooks.available(): raise SystemExit(codebooks._NEED + ('\n\n' + codebooks.FRAMES_KEPT if grids else ''))
+        if not codebooks.available(): raise SystemExit(codebooks._NEED + ('\n\n' + codebooks.FRAMES_KEPT if grids or videos else ''))
     rng = None if a.no_ser else np.random.default_rng(0)
     if conceal == 'auto':
         conceal = 'repeat'      # measured on deliberately removed blocks: repetition keeps energy and timbre best

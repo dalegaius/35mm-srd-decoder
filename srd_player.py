@@ -448,6 +448,11 @@ class Session:
         base = os.path.splitext(os.path.basename(self.source.rstrip('/\\')))[0] or 'srd'; fpath = None
         with self.lock:
             fk = sorted(self.frames_bits); ks = sorted(self.spec)
+            if fk and self.opts.get('frames_only'):                       # asked for the frames alone
+                from srd import frames
+                B = np.unpackbits(np.frombuffer(b''.join(self.frames_bits[n][0] for n in fk), np.uint8).reshape(len(fk), 430), axis=1).astype(np.int8)
+                fpath = frames.save(self.opts['frames_only'], fk, B, [self.frames_bits[n][1] for n in fk], [self.frames_bits[n][2] for n in fk], self.reel)
+                self.export = f'done: {fpath} ({len(fk)} frames)'; return
             if fk:                                                        # the corrected frames themselves, a few megabytes
                 B = np.unpackbits(np.frombuffer(b''.join(self.frames_bits[n][0] for n in fk), np.uint8).reshape(len(fk), 430), axis=1).astype(np.int8)
                 for parent in (os.path.dirname(self.source.rstrip('/\\')), os.path.expanduser('~')):
@@ -611,13 +616,14 @@ def main():
     ap.add_argument('--quality', choices=['fast', 'best'], default=None, help="'fast': one read per block (default for playing); 'best': several reads per block, slower, more blocks (default for --export)")
     ap.add_argument('--raw', action='store_true', help='RAW files: always read the sensor data, never the preview stored by the camera (slower; --export does it)')
     ap.add_argument('--bits', type=int, choices=[16, 24], default=24, help='sample size of the exported WAV files (default 24)')
+    ap.add_argument('--frames-only', metavar='FILE', help='with --export: write only the corrected frames to this .srd file, no WAV (used by srd_decode.py on videos)')
     ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--export', action='store_true', help='no player: decode everything, write the WAV files, quit')
     ap.add_argument('--no-browser', action='store_true')
     a = ap.parse_args()
     if a.no_hwaccel: HWACCEL.clear()
     base = dict(workers=a.workers, advance=26.0 if a.advance is None else a.advance, advance_default=a.advance is None, scan=a.scan, x0=a.x0, x1=a.x1,
-                fps=a.fps, chunk=a.chunk, gain=10 ** (a.gain / 20), raw=a.raw or a.export, quality=a.quality, fast=(a.quality or 'fast') == 'fast')
+                fps=a.fps, chunk=a.chunk, gain=10 ** (a.gain / 20), raw=a.raw or a.export, frames_only=a.frames_only, quality=a.quality, fast=(a.quality or 'fast') == 'fast')
     import srd_decode
     srd_decode.BITS = a.bits
     A = App(base)

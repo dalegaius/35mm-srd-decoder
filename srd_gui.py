@@ -14,6 +14,7 @@ from tkinter import filedialog, scrolledtext, messagebox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMG = {'.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp'}
+VIDEO = {'.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v', '.mpg', '.mpeg', '.mxf', '.ts'}
 
 
 def python_exe():
@@ -43,9 +44,12 @@ def plan(folder, name, workers, fast):
                           py + [os.path.join(HERE, 'srd_prepare.py'), folder, '-o', out, '--no-crops', '--workers', str(max(1, min(workers, (os.cpu_count() or 2) // 2, 16)))]))
         steps.append(('Correcting and decoding the blocks', photos[0] + [out] + photos[1]))
         return steps, prefix, None
+    vids = sorted(ext(VIDEO))
+    if vids and not ext(IMG) and not ext({'.npz'}):               # one decoding per video, each read by both readers
+        return [(f'Reading and decoding {v}', py + [os.path.join(HERE, 'srd_decode.py'), os.path.join(folder, v), '-o', os.path.join(out, os.path.splitext(v)[0]), '--workers', str(workers)]) for v in vids], prefix, None
     inputs = [os.path.join(folder, f) for f in sorted(ext({'.npz'}))] or ([folder] if ext(IMG) else []) or [os.path.join(folder, f) for f in sorted(ext({'.srd'}))]
     if not inputs:
-        return [], prefix, 'No DNG photos, images, block files (.npz) or frames files (.srd) in this folder.'
+        return [], prefix, 'No DNG photos, images, videos, block files (.npz) or frames files (.srd) in this folder.'
     return [('Reading and decoding', py + [os.path.join(HERE, 'srd_decode.py')] + inputs + ['-o', prefix, '--workers', str(workers)])], prefix, None
 
 
@@ -100,7 +104,7 @@ class App:
     def __init__(self, root):
         self.root = root; root.title('SR-D decoder'); root.geometry('820x560')
         tk.Label(root, text='Dolby SR-D decoder', font=('Helvetica', 16, 'bold')).pack(pady=(14, 2))
-        tk.Label(root, text='Choose a folder of photos of the SR-D blocks (DNG), of images, or of block or frames files (.npz, .srd).\n'
+        tk.Label(root, text='Choose a folder of photos of the SR-D blocks (DNG), of images, of video scans,\nor of block or frames files (.npz, .srd).\n'
                             'Revisions 9 (EC9) and 11 (EC11) are both decoded.').pack()
         row = tk.Frame(root); row.pack(pady=8)
         self.btn = tk.Button(row, text='Choose a folder and decode...', font=('Helvetica', 13), command=self.pick)
