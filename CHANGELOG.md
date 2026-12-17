@@ -2,6 +2,11 @@
 
 ## December 2026
 
+**Images cropped on one block are read.** A folder of block crops (the `blocs` folder an earlier
+`srd_prepare.py` run can leave, one small square image per block) gave less than half of its blocks, because
+the reader looks for the perforations first. A block is now searched for directly in such images: on a test of
+48 consecutive crops, 40 decode instead of 14 and no block of the passage is missing.
+
 **Fixed: the player stopped on videos** with "too many values to unpack" (an error introduced with the
 count of corrected bytes).
 

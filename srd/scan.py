@@ -112,6 +112,30 @@ def _number(g, c):
     return ((int(raw[218]) >> 8 & 3) << 16) | ((int(raw[218]) & 0xFF) << 8) | (int(raw[219]) & 0xFF)
 
 
+def single_block(s):
+    """An image cropped on ONE block (no perforation to go by): the block is searched for directly, with the dots
+    that are the same in every block. -> (grid 19x38, confidence) of the best read, or None."""
+    from . import blocks
+    h, w = s.shape; best = None
+    for k in range(8):
+        for f in np.arange(0.03, 0.161, 0.015):                        # margin around the block, as a share of the image
+            for dx in (-0.02, 0.0, 0.02):
+                for dy in (-0.02, 0.0, 0.02):
+                    x0, x1 = (f + dx) * w, (1 - f + dx) * w; y0, y1 = (f + dy) * h, (1 - f + dy) * h
+                    C = np.array([[x0, y0], [x1, y0], [x0, y1], [x1, y1]], np.float32); q = score(*dots(s, C), k)
+                    if best is None or q > best[0]: best = (q, k, C)
+    if best[0] < 0.55: return None
+    sc = min(h, w) / 480.0
+    q, C = fit(s, best[2], best[1], (6 * sc, 3 * sc, 1.5 * sc, .75 * sc, .4 * sc, .2 * sc)); k = best[1]; cands = []
+    if q < 0.8: return None                                            # the fixed dots are not there: not a block
+    for sh, sig, win in READS:
+        d, valid = dots(s, C, sh, sig, win); G = pack(DIH[k]((d > 0).astype(np.uint8))); cf = conf(DIH[k](d).copy())
+        if blocks.audio_bits(G.copy(), cf) is not None: return G, cf
+        cands.append((int((G[11, COLS] != TXT).sum()), G, cf))
+    e, G, cf = min(cands, key=lambda t: t[0])
+    return G, cf
+
+
 class Reader:
     def __init__(self, orient=None, fast=True, halves=True, off=None, qref=None):
         self.K = orient; self.fast = fast; self.halves = halves      # halves: keep the blocks cut at the edges, to join them later

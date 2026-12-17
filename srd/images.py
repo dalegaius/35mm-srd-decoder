@@ -210,6 +210,10 @@ def grids_from_image(path):
             grid, ok, h, conf = read_block(g, r, None)
         if ok == 8: hint = hint or h
         if grid is not None and ok >= 4: out.append((grid, conf))
+    if not out and 120 <= min(g.shape) and max(g.shape) <= 1400 and 0.75 < g.shape[0] / g.shape[1] < 1.33:
+        from . import scan                                 # nothing found in a small square image: it may be cropped on one block
+        r = scan.single_block(np.asarray(g, np.float32))
+        if r is not None: out.append(r)
     return out
 
 
