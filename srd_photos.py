@@ -218,7 +218,9 @@ def main():
     if not a.no_audio: print('décodage du son (quelques secondes par minute de film)...', flush=True)
     if a.no_audio:
         return
-    from srd import decoder
+    from srd import decoder, codebooks
+    if any(found[n]['version'] != 9 for n in ks) and not codebooks.available():
+        raise SystemExit(codebooks._NEED + '\n\n' + codebooks.FRAMES_KEPT)
     from srd.plc import conceal_tdac
     import srd_decode
     rng = None if a.no_ser else np.random.default_rng(0); specs, holes = [], []

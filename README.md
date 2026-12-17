@@ -118,6 +118,29 @@ photographs they appear in, so that you know what to shoot again.
 Film scans published as compressed video are a harder source: below about 98.5% of dots read correctly,
 almost no block survives the error correction. `srd_extract_video.py` handles the good ones.
 
+## Help the project: send us your frames
+
+Every tool writes, next to the WAV files, a small file whose name ends with `_trames.npz` (*trames* is
+French for frames). It holds the audio frames of the print once read and corrected: the 3,440 bits of each
+block, its number, the reel, the revision and the mode word. A minute of film is about 3 MB.
+
+**These files are what moves the format work forward**, much more than pictures do:
+
+- Revision 11 codes its mantissas with codebooks that follow no rule. We are learning them from film
+  (`docs/CODEBOOKS_FROM_FILM.md`); some have never been met and others too rarely. Any revision 11 print helps,
+  quiet passages above all.
+- Prints differ: three mode words and two ways of filling the end of a frame have been seen so far. Yours may
+  show something new.
+- A print that reads badly or decodes wrong is the most useful of all.
+
+The file is written **even when the sound cannot be decoded**: a revision 11 print read without
+`codebooks.npz` still gives its frames.
+
+To send one, open an issue on this repository and say what the print is (title, reel, year if you know it):
+we will get in touch. Please do not attach the file to a public issue: it is the soundtrack of a film in
+compressed form. If you have a reference for the same passage (the DTS disc of the print, a recording of a
+cinema processor), say so: that is what lets the values of the codes be learned.
+
 ## The EC11 codebooks
 
 Revision 11 codes its mantissas with 36 prefix codes that Dolby chose from statistics. They follow no

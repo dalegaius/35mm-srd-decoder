@@ -125,6 +125,11 @@ def warm():
     return True
 
 
+def packed(bits):
+    """the 3,440 audio bits of a frame, in 430 bytes"""
+    return np.packbits(np.asarray(bits, np.uint8)[:3440]).tobytes()
+
+
 def work_strips(strips, start, count, orient, fast, off=None, qref=None):
     """one chunk, in a worker process: read the blocks of these frames, correct them, decode their spectra.
     -> (start, count, list of (audio block, frame, version, reel, mode, spectra float32 [6,2,256], grid bytes))"""
@@ -135,9 +140,9 @@ def work_strips(strips, start, count, orient, fast, off=None, qref=None):
     for fr, kind, b in R.decode():
         if b['audio_block'] in seen: continue
         seen.add(b['audio_block'])
-        try: sp = ec9.spectra(b['bits'], None, False) if b['version'] == 9 else decoder.spectra(b['bits'], None, False)
-        except LookupError: continue                      # a code the local codebooks do not hold: the block is concealed
-        res.append((int(b['audio_block']), int(fr), int(b['version']), int(b['reel']), int(b['mode']), sp.astype(np.float32), bytes(b['grid'].astype(np.uint8)), int(b.get('fixed', 0))))
+        try: sp = (ec9.spectra(b['bits'], None, False) if b['version'] == 9 else decoder.spectra(b['bits'], None, False)).astype(np.float32)
+        except LookupError: sp = None       # no codebooks here, or a code they do not hold: concealed, but the frame is kept for the frames file
+        res.append((int(b['audio_block']), int(fr), int(b['version']), int(b['reel']), int(b['mode']), sp, bytes(b['grid'].astype(np.uint8)), int(b.get('fixed', 0)), packed(b['bits'])))
     return start, count, res
 
 
@@ -179,10 +184,10 @@ def work_photos(files, start, tmp, orient=None, fast=True, off=None, qref=None, 
             t2 = time.time(); b = R.result(g, cf) if (R is not None and found) else blocks.audio_bits(g.copy(), cf); t3 = time.time(); T['correct'] += t3 - t2
             if b is None or b['audio_block'] in seen: continue
             seen.add(b['audio_block'])
-            try: sp = ec9.spectra(b['bits'], None, False) if b['version'] == 9 else decoder.spectra(b['bits'], None, False)
-            except LookupError: continue                  # a code the local codebooks do not hold: the block is concealed
+            try: sp = (ec9.spectra(b['bits'], None, False) if b['version'] == 9 else decoder.spectra(b['bits'], None, False)).astype(np.float32)
+            except LookupError: sp = None
             T['decode'] += time.time() - t3
-            res.append((int(b['audio_block']), fr, int(b['version']), int(b['reel']), int(b['mode']), sp.astype(np.float32), bytes(b['grid'].astype(np.uint8)), int(b.get('fixed', 0))))
+            res.append((int(b['audio_block']), fr, int(b['version']), int(b['reel']), int(b['mode']), sp, bytes(b['grid'].astype(np.uint8)), int(b.get('fixed', 0)), packed(b['bits'])))
     if R is not None: T['quick'] = R.nquick; T['full'] = R.nfull
     return start, len(files), res, T
 
@@ -191,7 +196,7 @@ class Session:
     def __init__(self, source, opts):
         self.source = os.path.abspath(source); self.opts = opts; self.tmp = tempfile.mkdtemp(prefix='srd_player_')
         self.sid = int(time.time() * 1000) % 100000000; self.stopped = False
-        self.lock = threading.Lock(); self.spec = {}; self.meta = {}; self.grid = {}
+        self.lock = threading.Lock(); self.spec = {}; self.meta = {}; self.grid = {}; self.frames_bits = {}; self.undecodable = set()
         self.chunks = {}                       # start frame -> 'run' | 'done' | 'fail'
         self.orient = None; self.a = None; self.error = None; self.playhead = 0; self.export = None
         self.nframes = self.fps = self.width = self.height = None; self.reel = None; self.t0 = time.time()
@@ -306,6 +311,9 @@ class Session:
                     if not strips: self.chunks[target] = 'fail'; continue
                     pending[ex.submit(work_strips, np.stack(strips), target, min(self.chunk, self.nframes - target), self.orient, self.opts.get('fast', True), self.hint[0], self.hint[1])] = target
                 if not photos: src.close()
+                if not self.spec and self.frames_bits:                 # blocks read, but no codebooks to decode their sound
+                    self.write_wav(); raise RuntimeError(self.export[7:] if str(self.export).startswith('error: ') else str(self.export))
+                if not photos: pass
                 elif not self.spec:
                     raise RuntimeError('no SR-D audio block could be decoded from these images')
                 else:
@@ -364,13 +372,16 @@ class Session:
             if T: self.T.update(T)
             if res and self.reel is None:
                 self.reel = collections.Counter(r[3] for r in res).most_common(1)[0][0]
-            for n, fr, ver, reel, mode, sp, grid, fixed in res:
-                if reel != self.reel or n in self.spec: continue
+            for n, fr, ver, reel, mode, sp, grid, fixed, bits in res:
+                if reel != self.reel: continue
+                self.frames_bits.setdefault(n, (bits, ver, mode))           # every corrected frame, decodable here or not
+                if sp is None: self.undecodable.add(n); continue
+                if n in self.spec: continue
                 self.spec[n] = sp; self.meta[n] = (fr, ver, mode, fixed); self.grid[n] = grid
             # a = audio block at the centre of frame 0 (the blocks advance by bpf per frame)
             if len(self.meta) >= 8:
                 byf = collections.defaultdict(list)
-                for n, (fr, _, _) in self.meta.items(): byf[fr].append(n)
+                for n, m_ in self.meta.items(): byf[m_[0]].append(n)
                 if self.files is None:
                     self.a = float(np.median([np.mean(v) - self.bpf * f for f, v in byf.items() if len(v) >= 2] or [np.mean(v) - self.bpf * f for f, v in byf.items()]))
             self.chunks[start] = 'done'
@@ -379,9 +390,9 @@ class Session:
                 # not read yet can be played (less a few blocks that the next images may still bring).
                 m = next((s for s in range(0, self.nframes, self.chunk) if self.chunks.get(s) not in ('done', 'fail')), None)
                 first = min(self.spec); last = max(self.spec)
-                self.prefix = last if m is None else max([n for n, (fr, _, _) in self.meta.items() if fr < m] or [first]) - 8
-                per = (last - first + 1) / max(1, max(fr for fr, _, _ in self.meta.values()) + 1)        # blocks per image so far
-                self.span = int(last - first + 1 + (0 if m is None else max(0, self.nframes - 1 - max(fr for fr, _, _ in self.meta.values())) * per))
+                self.prefix = last if m is None else max([n for n, m_ in self.meta.items() if m_[0] < m] or [first]) - 8
+                per = (last - first + 1) / max(1, max(m_[0] for m_ in self.meta.values()) + 1)        # blocks per image so far
+                self.span = int(last - first + 1 + (0 if m is None else max(0, self.nframes - 1 - max(m_[0] for m_ in self.meta.values())) * per))
                 self.first = first; self.a = float(first); self.bpf = 1.0; self.fps = BPS; self.advance = 0.0
                 done = sum(1 for v in self.chunks.values() if v in ('done', 'fail'))
                 self.note = None if m is None else f'reading the images: {min(self.nframes, done * self.chunk)} of {self.nframes}'
@@ -434,9 +445,18 @@ class Session:
     def write_wav(self):
         import srd_decode
         from srd import decoder
+        base = os.path.splitext(os.path.basename(self.source.rstrip('/\\')))[0] or 'srd'; fpath = None
         with self.lock:
-            ks = sorted(self.spec)
-            if not ks: self.export = 'error: nothing decoded'; return
+            fk = sorted(self.frames_bits); ks = sorted(self.spec)
+            if fk:                                                        # the corrected frames themselves, a few megabytes
+                B = np.unpackbits(np.frombuffer(b''.join(self.frames_bits[n][0] for n in fk), np.uint8).reshape(len(fk), 430), axis=1).astype(np.int8)
+                for parent in (os.path.dirname(self.source.rstrip('/\\')), os.path.expanduser('~')):
+                    try:
+                        os.makedirs(os.path.join(parent, 'srd_decoded'), exist_ok=True); fpath = os.path.join(parent, 'srd_decoded', base + '_trames.npz')
+                        np.savez_compressed(fpath, K=np.array(fk), B=B, version=np.array([self.frames_bits[n][1] for n in fk]), mode=np.array([self.frames_bits[n][2] for n in fk]), reel=self.reel); break
+                    except OSError: fpath = None
+            if not ks:
+                self.export = (f'error: {len(fk)} blocks were read, but their sound cannot be decoded here: revision 11 needs codebooks.npz (see the README). The corrected frames were written to {fpath}' if fpath else 'error: nothing decoded'); return
             sp = []; last = None; gap = 0; missing = 0
             for n in range(ks[0], ks[-1] + 1):
                 s = self.spec.get(n)
@@ -446,7 +466,6 @@ class Session:
         audio = decoder.synthesize(sp); L, R, Ls, Rs, C, LFE = audio
         st = np.stack([L + 0.707 * C + 0.707 * Ls + 0.5 * LFE, R + 0.707 * C + 0.707 * Rs + 0.5 * LFE])
         amp, gain = srd_decode.level(audio, st, 'loud')
-        base = os.path.splitext(os.path.basename(self.source.rstrip('/\\')))[0] or 'srd'
         for parent in (os.path.dirname(self.source.rstrip('/\\')), os.path.expanduser('~')):      # next to the source, else the home folder
             folder = os.path.join(parent, 'srd_decoded'); out = os.path.join(folder, base)
             try:
@@ -457,7 +476,7 @@ class Session:
                 err = e
         else:
             self.export = f'error: cannot write the WAV files ({err})'; return
-        self.export = f'done: {out}_5.1.wav, _stereo.wav, _centre.wav ({len(ks)} blocks decoded, {missing} concealed, {len(sp) * BLOCK / RATE:.1f} s)'
+        self.export = f'done: {out}_5.1.wav, _stereo.wav, _centre.wav, _trames.npz ({len(ks)} blocks decoded, {missing} concealed, {len(sp) * BLOCK / RATE:.1f} s)'
 
     def detail(self):
         T = self.T; n = T.get('images', 0)

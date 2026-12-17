@@ -123,6 +123,9 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
     np.savez_compressed(out + '_trames.npz', K=np.array(ks), B=np.array([np.asarray(found[(reel, n)]['bits'], np.int8)[:3440] for n in ks], np.int8),
                         version=np.array([found[(reel, n)]['version'] for n in ks]), mode=np.array([found[(reel, n)]['mode'] for n in ks]), reel=reel)
     log(f'written: {out}_trames.npz ({len(ks)} frames)')
+    if any(found[(reel, n)]['version'] != 9 for n in allnums):
+        from srd import codebooks
+        if not codebooks.available(): raise SystemExit(codebooks._NEED + '\n\n' + codebooks.FRAMES_KEPT)
     rng = None if a.no_ser else np.random.default_rng(0)
     if conceal == 'auto':
         conceal = 'repeat'      # measured on deliberately removed blocks: repetition keeps energy and timbre best

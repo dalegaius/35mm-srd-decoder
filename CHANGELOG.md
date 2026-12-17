@@ -2,6 +2,17 @@
 
 ## December 2026
 
+**Fixed: the player stopped on videos** with "too many values to unpack" (an error introduced with the
+count of corrected bytes).
+
+**The corrected frames are written by every tool** (`_trames.npz`), the player's export included, and also
+when the sound cannot be decoded: a revision 11 print read without `codebooks.npz` still gives its frames,
+with a message saying so. Reading and correcting the blocks no longer needs the codebooks. The README asks
+for these files: they are what the format work needs.
+
+**Frames recovered with erasures on prints that fill the end of the frame** (mode word 0x4000) are no longer
+rejected: the check of where a frame ends now removes the filler words first.
+
 **Learning the EC11 codebooks from film: 27 of 36 structures, 485 of 523 code values**, from 43 seconds of
 one reel and its DTS disc, with no dump read at any point (`docs/CODEBOOKS_FROM_FILM.md`). Up from 13.
 New in the method: alignment of the reference without any codebook, the end of the frame as a test of a

@@ -31,8 +31,16 @@ _C = None
 _LUT = {}
 
 
+FRAMES_KEPT = ('The frames of this print were read and corrected all the same, and written to the _trames.npz file:\n'
+               'they are what is needed to study the format, and they can be decoded later, once the codebooks are there.')
+
+
 class Missing(LookupError):
     """a frame uses a code the local file does not hold (a file learned from film can be incomplete)"""
+
+
+class MissingFile(Missing):
+    """there is no codebooks.npz at all: revision 11 sound cannot be decoded here"""
 
 
 def path():
@@ -47,7 +55,7 @@ def _load():
     global _C
     if _C is None:
         if not available():
-            raise SystemExit(_NEED)
+            raise MissingFile(_NEED)
         z = np.load(path()); _C = (z['huff'].astype(np.int64), z['pair3'].astype(np.int64))
     return _C
 

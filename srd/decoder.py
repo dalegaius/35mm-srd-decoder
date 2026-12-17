@@ -99,11 +99,24 @@ def validate(bits, r=None):
         r = r or parse(bits)
         ex = sum(r['exps'], [])
         if min(ex) < 0 or max(ex) > 30: return False
-        _, end = decode_mantissas(bits, r, None, False)
-        nz = np.nonzero(bits)[0]; last = int(nz[-1]) + 1 if len(nz) else 0
-        return 0 <= end - last <= 16
+        try: _, end = decode_mantissas(bits, r, None, False)
+        except codebooks.Missing: return True      # no codebooks here (or an incomplete file): the exponents are the only check left
+        return 0 <= end - data_end(bits) <= 16
     except Exception:
         return False
+
+
+def data_end(bits):
+    """The bit after the last data bit of a frame. Most prints pad the frame with zeros. Some (mode word 0x4000)
+    end it with filler words 0x8400, 0xC400 or 0x0400 and, in nearly empty frames, a fixed block of 32 words
+    placed 9 zero words before them (docs/FORMAT.md): these are not data."""
+    bits = np.asarray(bits); word = lambda e: int(np.packbits(bits[e - 16:e].astype(np.uint8)).view('>u2')[0]); end = len(bits) - len(bits) % 16
+    while end >= 16 and word(end) in (0x8400, 0xC400, 0x0400): end -= 16
+    e2 = end
+    while e2 >= 16 and word(e2) == 0: e2 -= 16
+    if e2 >= 512 and end - e2 >= 16 and [word(e2 - 16 * j) for j in range(3)] == [0x2E7E, 0xBBBC, 0x6F5E] and word(e2 - 16 * 31) == 0x82E2: end = e2 - 512
+    nz = np.nonzero(bits[:end])[0]
+    return int(nz[-1]) + 1 if len(nz) else 0
 
 def spectra(bits, rng=None, ser=True):
     """-> spec[6, 2, 256] for channels in stream order (L, R, Ls, Rs, C, LFE)."""
