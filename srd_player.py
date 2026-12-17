@@ -452,8 +452,9 @@ class Session:
                 B = np.unpackbits(np.frombuffer(b''.join(self.frames_bits[n][0] for n in fk), np.uint8).reshape(len(fk), 430), axis=1).astype(np.int8)
                 for parent in (os.path.dirname(self.source.rstrip('/\\')), os.path.expanduser('~')):
                     try:
-                        os.makedirs(os.path.join(parent, 'srd_decoded'), exist_ok=True); fpath = os.path.join(parent, 'srd_decoded', base + '_trames.npz')
-                        np.savez_compressed(fpath, K=np.array(fk), B=B, version=np.array([self.frames_bits[n][1] for n in fk]), mode=np.array([self.frames_bits[n][2] for n in fk]), reel=self.reel); break
+                        os.makedirs(os.path.join(parent, 'srd_decoded'), exist_ok=True)
+                        from srd import frames
+                        fpath = frames.save(os.path.join(parent, 'srd_decoded', base), fk, B, [self.frames_bits[n][1] for n in fk], [self.frames_bits[n][2] for n in fk], self.reel); break
                     except OSError: fpath = None
             if not ks:
                 self.export = (f'error: {len(fk)} blocks were read, but their sound cannot be decoded here: revision 11 needs codebooks.npz (see the README). The corrected frames were written to {fpath}' if fpath else 'error: nothing decoded'); return
@@ -476,7 +477,7 @@ class Session:
                 err = e
         else:
             self.export = f'error: cannot write the WAV files ({err})'; return
-        self.export = f'done: {out}_5.1.wav, _stereo.wav, _centre.wav, _trames.npz ({len(ks)} blocks decoded, {missing} concealed, {len(sp) * BLOCK / RATE:.1f} s)'
+        self.export = f'done: {out}_5.1.wav, _stereo.wav, _centre.wav, .srd ({len(ks)} blocks decoded, {missing} concealed, {len(sp) * BLOCK / RATE:.1f} s)'
 
     def detail(self):
         T = self.T; n = T.get('images', 0)

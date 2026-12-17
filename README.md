@@ -28,7 +28,25 @@ Python 3.9 or later.
 
 ## Use
 
-### The window
+There are two tools. They share the same sound decoder: a block that is read gives exactly the same sound in
+both. They differ in how they find and read the blocks on the images.
+
+| | The decoder (`Decode SR-D`) | The player (`Play SR-D`) |
+|---|---|---|
+| Made for | the best possible WAV, and the `.srd` file to analyse | listening, checking a scan, showing the result |
+| Finding the blocks | a full search on every image | fast: starts from where the blocks were on the previous image |
+| Difficult blocks | several reads, the strongest correction | video: one read per block; images and export: several |
+| RAW photographs | the sensor data, developed, and all the photos of a block put together | the JPEG preview stored by the camera, when it is enough |
+| Missing blocks | listed with the photos to retake (RAW photographs) | concealed, not listed |
+| Speed | minutes for a reel | faster than real time on a machine with many cores |
+
+In short: the decoder recovers more blocks, the player is several times faster.
+
+| The decoder | The player |
+|---|---|
+| ![The decoder window after a run](docs/img/decoder.png) | ![The player reading a video scan](docs/img/player.png) |
+
+### The decoder window
 
 Double-click `Decode SR-D (Windows).bat` or `Decode SR-D (Mac).command`, choose a folder. What happens
 depends on what the folder holds:
@@ -38,9 +56,10 @@ depends on what the folder holds:
 | Camera RAW/ images | `srd_prepare.py`, then `srd_photos.py`: the path that recovers the most blocks |
 | `points.npz` and `rapport.csv` from an earlier run | `srd_photos.py` only |
 | Other images (JPEG, PNG, TIFF), or `.npz` block files from the video extractor | `srd_decode.py` |
+| `.srd` frames files from an earlier run | `srd_decode.py`: the sound again, without the images |
 
 The result goes to a `srd_decoded` folder inside the one you chose: `name_5.1.wav` (L R C LFE Ls Rs),
-`name_stereo.wav`, `name_centre.wav`, 48 kHz 16 bit. The window shows the current step, the elapsed time
+`name_stereo.wav`, `name_centre.wav`, 48 kHz 24 bit, and `name.srd`, the corrected frames (see below). The window shows the current step, the elapsed time
 and an estimate of the time left.
 
 ### The player
@@ -120,9 +139,9 @@ almost no block survives the error correction. `srd_extract_video.py` handles th
 
 ## Help the project: send us your frames
 
-Every tool writes, next to the WAV files, a small file whose name ends with `_trames.npz` (*trames* is
-French for frames). It holds the audio frames of the print once read and corrected: the 3,440 bits of each
-block, its number, the reel, the revision and the mode word. A minute of film is about 3 MB.
+Every tool writes, next to the WAV files, a small **`.srd` file**. It holds the audio frames of the print once
+read and corrected, without any picture: the 3,440 bits of each block, its number, the reel, the revision and
+the mode word (`docs/FORMAT.md` gives the layout). A minute of film is about 3 MB.
 
 **These files are what moves the format work forward**, much more than pictures do:
 
@@ -134,12 +153,15 @@ block, its number, the reel, the revision and the mode word. A minute of film is
 - A print that reads badly or decodes wrong is the most useful of all.
 
 The file is written **even when the sound cannot be decoded**: a revision 11 print read without
-`codebooks.npz` still gives its frames.
+`codebooks.npz` still gives its `.srd` file.
 
-To send one, open an issue on this repository and say what the print is (title, reel, year if you know it):
-we will get in touch. Please do not attach the file to a public issue: it is the soundtrack of a film in
-compressed form. If you have a reference for the same passage (the DTS disc of the print, a recording of a
-cinema processor), say so: that is what lets the values of the codes be learned.
+Send it to **35mm-project@proton.me**, and say what the print is (title, reel, year if you know it). If you
+have a reference for the same passage (the DTS disc of the print, a recording of a cinema processor), say so:
+that is what lets the values of the codes be learned. Please do not post the file in public: it is the
+soundtrack of a film in compressed form.
+
+A `.srd` file can also be decoded again later, without the images: `python srd_decode.py name.srd`, or choose
+its folder in the window.
 
 ## The EC11 codebooks
 

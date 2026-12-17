@@ -5,7 +5,12 @@
 **Fixed: the player stopped on videos** with "too many values to unpack" (an error introduced with the
 count of corrected bytes).
 
-**The corrected frames are written by every tool** (`_trames.npz`), the player's export included, and also
+**The frames file is now called `.srd`** (it was `_trames.npz`; the content is the same and the old files are
+still read). `srd_decode.py` and the window read it back, to decode the sound again without the images.
+The README compares the decoder and the player, with a picture of each, and gives an address for sending
+frames files.
+
+**The corrected frames are written by every tool**, the player's export included, and also
 when the sound cannot be decoded: a revision 11 print read without `codebooks.npz` still gives its frames,
 with a message saying so. Reading and correcting the blocks no longer needs the codebooks. The README asks
 for these files: they are what the format work needs.

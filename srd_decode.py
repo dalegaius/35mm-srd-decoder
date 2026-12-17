@@ -99,8 +99,15 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
     if restore: ser = False                          # restoration replaces the uniform noise fill
     class A: pass
     a = A(); a.out, a.no_ser = out, not ser
-    grids = load_grids(inputs, workers, log)
+    from srd import frames
+    inputs = [inputs] if isinstance(inputs, str) else list(inputs)
+    ready = [p for p in inputs if os.path.isfile(p) and (p.lower().endswith(frames.EXT) or p.lower().endswith('_trames.npz'))]      # frames files: no image to read
+    inputs = [p for p in inputs if p not in ready]
+    grids = load_grids(inputs, workers, log) if inputs else []
     found, skipped, recovered = {}, 0, 0
+    for p in ready:
+        fr = frames.load(p); log(f'{os.path.basename(p)}: {len(fr)} frames')
+        for b in fr: found.setdefault((b['reel'], b['audio_block']), b)
     for g, conf in grids:
         b = blocks.audio_bits(g.copy(), conf)
         if b is None: skipped += 1; continue
@@ -120,12 +127,13 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
           f'modes {sorted(set(hex(v["mode"]) for v in found.values()))}, revisions {sorted(set(v["version"] for v in found.values()))}')
     # the corrected audio frames themselves, a few megabytes: everything later work on the format needs
     ks = [n for n in allnums]
-    np.savez_compressed(out + '_trames.npz', K=np.array(ks), B=np.array([np.asarray(found[(reel, n)]['bits'], np.int8)[:3440] for n in ks], np.int8),
-                        version=np.array([found[(reel, n)]['version'] for n in ks]), mode=np.array([found[(reel, n)]['mode'] for n in ks]), reel=reel)
-    log(f'written: {out}_trames.npz ({len(ks)} frames)')
+    if grids:                                         # nothing new to write when the input was a frames file
+        fp = frames.save(out, ks, [np.asarray(found[(reel, n)]['bits'], np.int8)[:3440] for n in ks],
+                         [found[(reel, n)]['version'] for n in ks], [found[(reel, n)]['mode'] for n in ks], reel)
+        log(f'written: {fp} ({len(ks)} frames)')
     if any(found[(reel, n)]['version'] != 9 for n in allnums):
         from srd import codebooks
-        if not codebooks.available(): raise SystemExit(codebooks._NEED + '\n\n' + codebooks.FRAMES_KEPT)
+        if not codebooks.available(): raise SystemExit(codebooks._NEED + ('\n\n' + codebooks.FRAMES_KEPT if grids else ''))
     rng = None if a.no_ser else np.random.default_rng(0)
     if conceal == 'auto':
         conceal = 'repeat'      # measured on deliberately removed blocks: repetition keeps energy and timbre best

@@ -13,7 +13,7 @@ Ce que fait le script, dans l'ordre :
   3. un bloc qui a échoué dans toutes les photos où il apparaît est retenté en ADDITIONNANT ses lectures
      (deux lectures médiocres en donnent souvent une bonne) ; il n'est gardé que s'il est cohérent et porte
      un numéro encore manquant ;
-  4. écriture de  <sortie>_trames.npz        les trames audio vérifiées (EC9 ou EC11)
+  4. écriture de  <sortie>.srd               les trames audio vérifiées (EC9 ou EC11)
                   <sortie>_manquants.csv     les blocs encore manquants, avec les photos où ils apparaissent
                   <sortie>_5.1.wav, _stereo.wav, _centre.wav   le son (48 kHz), sauf avec --no-audio
 
@@ -206,15 +206,15 @@ def main():
 
     # 4. sorties
     ks = [n for n in range(lo, hi + 1) if n in found]
-    np.savez_compressed(a.out + '_trames.npz', K=np.array(ks), B=np.array([found[n]['bits'] for n in ks], np.int8),
-                        version=np.array([found[n]['version'] for n in ks]), mode=np.array([found[n]['mode'] for n in ks]), reel=reel)
+    from srd import frames
+    frames.save(a.out, ks, [found[n]['bits'] for n in ks], [found[n]['version'] for n in ks], [found[n]['mode'] for n in ks], reel)
     with open(a.out + '_manquants.csv', 'w', newline='', encoding='utf-8') as f:
         w = csv.writer(f); w.writerow(['bloc_audio', 'temps_s', 'photos (photo:position:qualite)'])
         for m in left:
             c = {b['bloc']: b for k in (-1, 0, 1) for b in cand.get(m + k, [])}
             w.writerow([m, round((m - lo) * 512 / 48000, 2),
                         ' ; '.join(f"{b['file']}:{b['position']}:{b['qualite']}" for b in sorted(c.values(), key=lambda b: b['file']))])
-    print('écrit :', a.out + '_trames.npz,', a.out + '_manquants.csv')
+    print('écrit :', a.out + '.srd,', a.out + '_manquants.csv')
     if not a.no_audio: print('décodage du son (quelques secondes par minute de film)...', flush=True)
     if a.no_audio:
         return

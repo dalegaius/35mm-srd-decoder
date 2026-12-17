@@ -43,9 +43,9 @@ def plan(folder, name, workers, fast):
                           py + [os.path.join(HERE, 'srd_prepare.py'), folder, '-o', out, '--no-crops', '--workers', str(max(1, min(workers, (os.cpu_count() or 2) // 2, 16)))]))
         steps.append(('Correcting and decoding the blocks', photos[0] + [out] + photos[1]))
         return steps, prefix, None
-    inputs = [os.path.join(folder, f) for f in sorted(ext({'.npz'}))] or ([folder] if ext(IMG) else [])
+    inputs = [os.path.join(folder, f) for f in sorted(ext({'.npz'}))] or ([folder] if ext(IMG) else []) or [os.path.join(folder, f) for f in sorted(ext({'.srd'}))]
     if not inputs:
-        return [], prefix, 'No DNG photos, images, or block files (.npz) in this folder.'
+        return [], prefix, 'No DNG photos, images, block files (.npz) or frames files (.srd) in this folder.'
     return [('Reading and decoding', py + [os.path.join(HERE, 'srd_decode.py')] + inputs + ['-o', prefix, '--workers', str(workers)])], prefix, None
 
 
@@ -100,7 +100,7 @@ class App:
     def __init__(self, root):
         self.root = root; root.title('SR-D decoder'); root.geometry('820x560')
         tk.Label(root, text='Dolby SR-D decoder', font=('Helvetica', 16, 'bold')).pack(pady=(14, 2))
-        tk.Label(root, text='Choose a folder of photos of the SR-D blocks (DNG), of images, or of block files (.npz).\n'
+        tk.Label(root, text='Choose a folder of photos of the SR-D blocks (DNG), of images, or of block or frames files (.npz, .srd).\n'
                             'Revisions 9 (EC9) and 11 (EC11) are both decoded.').pack()
         row = tk.Frame(root); row.pack(pady=8)
         self.btn = tk.Button(row, text='Choose a folder and decode...', font=('Helvetica', 13), command=self.pick)

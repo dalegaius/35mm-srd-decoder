@@ -31,8 +31,8 @@ _C = None
 _LUT = {}
 
 
-FRAMES_KEPT = ('The frames of this print were read and corrected all the same, and written to the _trames.npz file:\n'
-               'they are what is needed to study the format, and they can be decoded later, once the codebooks are there.')
+FRAMES_KEPT = ('The frames of this print were read and corrected all the same, and written to the .srd file:\n'
+               'it is what is needed to study the format, and srd_decode.py can decode it later, once the codebooks are there.')
 
 
 class Missing(LookupError):

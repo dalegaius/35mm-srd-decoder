@@ -193,3 +193,20 @@ This matters for learning the codebooks (`CODEBOOKS_FROM_FILM.md`): the test "th
 last data bit" has to remove the filler first. With that done, the 27 codebook structures learned from the
 *Star Wars* reel read 1,918 of 1,924 frames of the trailer to the right place, which is an independent check of
 those structures on another film.
+
+## The frames file (`.srd`)
+
+The tools write the audio frames of a print, once read and corrected, to a `.srd` file. It is our own
+container, not a Dolby format, and other software may use the same extension for something else. Inside it is
+a compressed NumPy archive (the layout of a `.npz` file; `numpy.load` opens it), with:
+
+| Name | Content |
+|---|---|
+| `K` | audio block number of each frame, increasing |
+| `B` | the 3,440 audio bits of each frame, one byte per bit (0 or 1), after correction and de-whitening |
+| `version` | revision of each frame (9 or 11) |
+| `mode` | mode word of each frame |
+| `reel` | reel number |
+
+Blocks that could not be read are simply absent from `K`. `srd/frames.py` reads and writes the file.
+

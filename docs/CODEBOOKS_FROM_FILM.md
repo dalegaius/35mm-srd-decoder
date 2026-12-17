@@ -11,7 +11,7 @@ Episode III*, reel 7, with its DTS disc). The scripts are not packaged as a tool
 
 ## What is needed
 
-- The corrected frames of a reel (the `_trames.npz` written by `srd_photos.py` or `srd_decode.py`).
+- The corrected frames of a reel (the `.srd` file every tool writes).
 - Another soundtrack of the same reel, channel by channel: here the DTS disc of the print, decoded to five
   channels. It only has to be the same mix; it is a different lossy encoding, so it never matches bit for bit.
 
