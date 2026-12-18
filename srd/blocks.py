@@ -4,7 +4,7 @@ Grid format: 722 bytes per block, row-major 19 rows x 38 columns, as written by
 davidferguson/dolby-srd srd-recognize (fixels 2 wide x 4 high per byte, column-major, LSB first).
 """
 import numpy as np, reedsolo as rs
-from . import layout
+from . import layout, rsfast
 
 
 class tables:                      # the symbol layout comes from rules (srd/layout.py), not from a table
@@ -38,18 +38,18 @@ def _decode_cw(cw, nsym, order=None):
     the only protection against a wrong answer (with k = nsym ANY word 'decodes'). So a result is accepted only
     if k + 2e <= nsym - 4, or if it is erasures-only with k <= nsym - 2."""
     try:
-        msg, ecc, _ = rs.rs_correct_msg(cw, nsym, fcr=120, generator=2); return bytes(msg) + bytes(ecc), 0
-    except rs.ReedSolomonError:
+        return rsfast.decode(cw, nsym, 120)[0], 0
+    except rsfast.Failed:
         pass
     if order is not None:
+        a = np.frombuffer(bytes(cw), np.uint8)
         for k in range(ERASURE_STEP, nsym - 1, ERASURE_STEP):
-            er = list(order[:k])
+            er = [int(i) for i in order[:k]]
             try:
-                msg, ecc, errata = rs.rs_correct_msg(cw, nsym, fcr=120, generator=2, erase_pos=er)
-            except (rs.ReedSolomonError, ValueError):
+                full = rsfast.decode(cw, nsym, 120, er)[0]
+            except rsfast.Failed:
                 continue
-            full = bytes(msg) + bytes(ecc)
-            extra = sum(1 for i in range(len(cw)) if full[i] != cw[i] and i not in er)   # errors outside the erasures
+            d = np.frombuffer(full, np.uint8) != a; d[er] = False; extra = int(d.sum())      # errors outside the erasures
             if k + 2 * extra <= nsym - 4 or (extra == 0 and k <= nsym - 2):
                 return full, k
     return None, 0
@@ -113,53 +113,46 @@ def correct(grid, conf=None, rounds=3):
     consistent ON THE FINAL GRID (see the end of the function): 8 and 3 together mean the whole block is
     self-consistent, which a miscorrected codeword cannot fake."""
     if all_clean(grid): return grid.copy(), 8, 3, 0          # read without error: nothing to correct
-    t = tables.load(); g = grid.copy(); eras = 0
-    c = None if conf is None else np.array(conf, np.float32).copy()
-    outer = [[_addr(a) for a in t['outer'][k * 87:(k + 1) * 87]] for k in range(8)]
-    inner = []
-    for cw_offs in t['inner'].reshape(3, 177):
-        idx = [i for i, a in enumerate(cw_offs) if int(a)]
-        inner.append((idx, {i: _addr(cw_offs[i]) for i in idx}))
-    def o_cw(k): return bytearray(int(g[p]) for p in outer[k])
-    def i_cw(j):
-        idx, pos = inner[j]; return bytearray(int(g[pos[i]]) if i in pos else 0 for i in range(177))
+    ex, lg, oi, ii, p87, p177 = _FAST; g = grid.copy(); f = g.reshape(-1); eras = 0
+    c = None if conf is None else np.array(conf, np.float32).copy(); cf = None if c is None else c.reshape(-1)
+    present = [np.flatnonzero(ii[j] >= 0) for j in range(3)]                     # the symbols an inner codeword really has
+    def o_cw(k): return f[oi[k]].astype(np.uint8)
+    def i_cw(j): return np.where(ii[j] >= 0, f[np.maximum(ii[j], 0)], 0).astype(np.uint8)
+    def syn0(w): return not any(rsfast.syndromes(w, 20, 120))
     for rnd in range(rounds):
         progress = False
-        if rnd == 1 and sum(_syn0(o_cw(k)) for k in range(8)) < 3: break     # hopeless block: do not insist
+        if rnd == 1 and sum(syn0(o_cw(k)) for k in range(8)) < 3: break     # hopeless block: do not insist
         for k in range(8):
             cw = o_cw(k)
-            if _syn0(cw): continue
-            order = None if c is None else sorted(range(87), key=lambda i: c[outer[k][i]])
+            if syn0(cw): continue
+            order = None if c is None else np.argsort(cf[oi[k]], kind='stable')
             full, e = _decode_cw(cw, 20, order)
             if full is None: continue
-            for p, b in zip(outer[k], full):
-                g[p] = b
-                if c is not None: c[p] = np.inf
+            f[oi[k]] = np.frombuffer(full, np.uint8)
+            if c is not None: cf[oi[k]] = np.inf
             eras += e; progress = True
         for j in range(3):
             cw = i_cw(j)
-            if _syn0(cw): continue
-            idx, pos = inner[j]
-            order = None if c is None else sorted(idx, key=lambda i: c[pos[i]])
+            if syn0(cw): continue
+            idx = present[j]
+            order = None if c is None else idx[np.argsort(cf[ii[j][idx]], kind='stable')]
             full, e = _decode_cw(cw, 20, order)
             if full is None: continue
-            for i in idx:
-                g[pos[i]] = full[i]
-                if c is not None: c[pos[i]] = np.inf
+            f[ii[j][idx]] = np.frombuffer(full, np.uint8)[idx]
+            if c is not None: cf[ii[j][idx]] = np.inf
             eras += e; progress = True
         if not progress: break
     # Final consistency. The inner codewords must have zero syndromes. The outer codewords are checked with a
     # tolerance of 2 symbols each: on some prints a few header bytes (e.g. the case of the letters in the
     # 'DOLBY SR*D' text, used as flags) are written over inner-code symbols after inner encoding, so the inner
     # decoder legitimately restores them and the outer code then sees those bytes as differing.
-    iok = sum(_syn0(i_cw(j)) for j in range(3)); ok = 0
+    iok = sum(syn0(i_cw(j)) for j in range(3)); ok = 0
     for k in range(8):
         cw = o_cw(k)
-        if _syn0(cw): ok += 1; continue
+        if syn0(cw): ok += 1; continue
         try:
-            _, _, errata = rs.rs_correct_msg(cw, 20, fcr=120, generator=2)
-            if len(errata) <= 2: ok += 1
-        except (rs.ReedSolomonError, ValueError):
+            if rsfast.decode(cw, 20, 120)[1] <= 2: ok += 1
+        except rsfast.Failed:
             pass
     return g, ok, iok, eras
 

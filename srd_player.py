@@ -366,12 +366,13 @@ class Session:
                     strips = take(target)
                     if not strips: self.chunks[target] = 'fail'; continue
                     pending[ex.submit(work_strips, np.stack(strips), target, min(self.chunk, self.nframes - target), self.orient, self.fast_now(), self.hint[0], self.hint[1], not self.fast_now())] = target
-                if not photos and not self.stopped and self.a is not None:
-                    # Playing reads each block once, for speed. Once the whole video is read, the parts where blocks
-                    # are missing are read again with the careful reader (the one used for exports): what it
-                    # recovers is there the next time those seconds are played, and in the exported files.
-                    # An export does the reverse: careful first, then quick. The two do not place the cut blocks
-                    # in quite the same way, and each recovers some that the other misses.
+                if not photos and not self.stopped and self.a is not None and (self.fast_now() or self.export == 'wait'):
+                    # A computer too slow for the careful reader read each block once, quickly. Once the whole
+                    # video is read, the parts where blocks are missing are read again with the careful reader:
+                    # what it recovers is there the next time those seconds are played, and in the exported
+                    # files. With the careful reader the quick one has already gone over those parts, chunk by
+                    # chunk, and a second pass brings a block or two in a thousand: it is done for an export,
+                    # where every block counts, and not while playing.
                     first_fast = self.fast_now()
                     def holes(s0):
                         want = range(int(np.ceil(self.a + self.bpf * (s0 - 0.5))), int(np.ceil(self.a + self.bpf * (s0 + self.chunk + 0.5))))

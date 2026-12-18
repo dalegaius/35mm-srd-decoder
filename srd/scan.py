@@ -29,8 +29,22 @@ def template():
 
 
 def pts(C):
-    H = cv2.getPerspectiveTransform(SRC, np.float32(C)); p = PU @ H.T
-    return (p[..., 0] / p[..., 2]).astype(np.float32), (p[..., 1] / p[..., 2]).astype(np.float32)
+    """image coordinates of the 76 x 76 dots of the block with corners C.
+    The dots sit on a regular grid of the unit square, so each row of the projection is a sum of a term that
+    depends on the column only and a term that depends on the line only: 76 + 76 products instead of 5776 x 3."""
+    H = cv2.getPerspectiveTransform(SRC, np.float32(C))
+    n = (H[:, 0:1] * U)[:, None, :] + (H[:, 1:2] * U + H[:, 2:3])[:, :, None]
+    return (n[0] / n[2]).astype(np.float32), (n[1] / n[2]).astype(np.float32)
+
+
+_ONES = {}; _ALL = np.ones((76, 76), bool); _ALL.setflags(write=False)
+_SCORE = {}
+
+
+def _inside(C, shape):
+    """True if the whole block lies well inside the image (then every dot is valid, without testing them)"""
+    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = C.tolist()
+    return min(x0, x1, x2, x3) > 1 and max(x0, x1, x2, x3) < shape[1] - 2 and min(y0, y1, y2, y3) > 2.5 and max(y0, y1, y2, y3) < shape[0] - 3.5
 
 
 def dots(s, C, sh=0, sig=2, win=25, cache=None):
@@ -42,43 +56,90 @@ def dots(s, C, sh=0, sig=2, win=25, cache=None):
         if sig not in cache: cache[sig] = s - cv2.GaussianBlur(s, (0, 0), sig)
         ss = s + sh * cache[sig]
     x, y = pts(C); v = cv2.remap(ss, x, y, cv2.INTER_LINEAR)
+    if _inside(C, s.shape):                            # the usual case: no dot to leave out, one local mean instead of two
+        if win not in _ONES: _ONES[win] = np.maximum(cv2.blur(np.ones((76, 76), np.float32), (win, win)), 1e-3)
+        return v - cv2.blur(v, (win, win)) / _ONES[win], _ALL
     valid = (y > 1.5) & (y < s.shape[0] - 2.5) & (x > 0) & (x < s.shape[1] - 1)
     w = valid.astype(np.float32); mu = cv2.blur(np.where(valid, v, 0).astype(np.float32), (win, win)) / np.maximum(cv2.blur(w, (win, win)), 1e-3)
     return v - mu, valid
 
 
 def score(d, valid, k):
-    M, V = template(); b = DIH[k]((d > 0).astype(np.uint8)); m = DIH[k](valid) & M
+    M, V = template()
+    if valid is _ALL:                                  # every dot valid: only the fixed dots are looked at, in place
+        if k not in _SCORE:
+            pos = DIH[k](np.arange(5776).reshape(76, 76))[M]          # where each fixed dot sits in the image-side array
+            _SCORE[k] = (pos, V[M].astype(bool), int(M.sum()))
+        pos, val, n = _SCORE[k]
+        return ((d.reshape(-1)[pos] > 0) == val).sum() / max(n, 1)
+    b = DIH[k]((d > 0).astype(np.uint8)); m = DIH[k](valid) & M
     return ((b == V) & m).sum() / max(m.sum(), 1)
 
 
+class _Quick:
+    """Scores a block at trial corners while its place is being fitted, reading only the dots that count.
+    The score looks at the 514 fixed dots of a block, yet a full reading samples all 5776 to get each dot's local
+    threshold (the mean of its neighbourhood). Between two trials a fraction of a dot apart that threshold hardly
+    moves: it is taken from one full reading (the base) and the trials sample the fixed dots alone. The base is
+    renewed at every change of step, and the score returned at the end is always that of a full reading."""
+    def __init__(self, s, k):
+        self.s = s; self.k = k; M, V = template()
+        if k not in _SCORE:
+            pos = DIH[k](np.arange(5776).reshape(76, 76))[M]; _SCORE[k] = (pos, V[M].astype(bool), int(M.sum()))
+        self.pos, self.val, self.n = _SCORE[k]; self.rows = self.pos // 76; self.cols = self.pos % 76; self.mu = None
+
+    def sample(self, C):
+        """values of the fixed dots at corners C, and which of them lie inside the image"""
+        H = cv2.getPerspectiveTransform(SRC, np.float32(C))
+        n = (H[:, 0:1] * U)[:, self.cols] + (H[:, 1:2] * U + H[:, 2:3])[:, self.rows]
+        x = (n[0] / n[2]).astype(np.float32)[None, :]; y = (n[1] / n[2]).astype(np.float32)[None, :]
+        v = cv2.remap(self.s, x, y, cv2.INTER_LINEAR)[0]
+        if _inside(C, self.s.shape): return v, None
+        return v, ((y > 1.5) & (y < self.s.shape[0] - 2.5) & (x > 0) & (x < self.s.shape[1] - 1))[0]
+
+    def base(self, C):
+        """full reading at C: its exact score, and the thresholds for the trials around it"""
+        d, valid = dots(self.s, C); v, inside = self.sample(C)
+        self.mu = v - d.reshape(-1)[self.pos]
+        self.ok = None if valid is _ALL else valid.reshape(-1)[self.pos]       # block cut by the edge: the dots that had a threshold
+        return score(d, valid, self.k)
+
+    def score(self, C):
+        v, inside = self.sample(C); hit = (v - self.mu > 0) == self.val
+        if inside is None and self.ok is None: return hit.sum() / self.n
+        m = self.ok if inside is None else inside if self.ok is None else (inside & self.ok)
+        return (hit & m).sum() / max(int(m.sum()), 1)
+
+
 def fit(s, C, k, steps):
-    cur = score(*dots(s, C), k)
+    Q = _Quick(s, k); cur = Q.base(C); at = C
     for st in steps:
+        if C is not at: cur = Q.base(C); at = C
         for _ in range(4):
             imp = False
             for i in range(4):
                 for j in range(2):
                     for dd in (-st, st):
-                        C2 = C.copy(); C2[i, j] += dd; sc = score(*dots(s, C2), k)
+                        C2 = C.copy(); C2[i, j] += dd; sc = Q.score(C2)
                         if sc > cur: cur, C, imp = sc, C2, True
             if not imp: break
-    return cur, C
+    return (cur if C is at else score(*dots(s, C), k)), C
 
 
 def fit_shift(s, C, k, steps):
     """like fit, but moves the four corners together: from one image to the next a block mostly shifts, so this
     finds its place with a quarter of the evaluations; the corners are refined afterwards"""
-    cur = score(*dots(s, C), k)
+    Q = _Quick(s, k); cur = Q.base(C); at = C
     for st in steps:
+        if C is not at: cur = Q.base(C); at = C
         for _ in range(6):
             imp = False
             for j in range(2):
                 for dd in (-st, st):
-                    C2 = C.copy(); C2[:, j] += dd; sc = score(*dots(s, C2), k)
+                    C2 = C.copy(); C2[:, j] += dd; sc = Q.score(C2)
                     if sc > cur: cur, C, imp = sc, C2, True
             if not imp: break
-    return cur, C
+    return (cur if C is at else score(*dots(s, C), k)), C
 
 
 def pack(fx):
@@ -191,7 +252,8 @@ class Reader:
         Free of scale, of orientation and of framing: the perforations are the bright blobs shaped like rounded
         rectangles, all of the same size, lying on one line. They are looked for on a reduced copy of the image."""
         f = max(1, int(min(s.shape) // 500)); small = s[::f, ::f]
-        k = max(3, int(0.02 * min(small.shape))); ker = np.ones((k, k), np.uint8); top = float(np.percentile(small, 99.5))
+        k = max(3, int(0.02 * min(small.shape))); ker = np.ones((k, k), np.uint8)
+        p97, top = (float(x) for x in np.percentile(small, [97, 99.5]))      # both levels in one pass over the image
         def at(level):
             th = cv2.morphologyEx((small > level).astype(np.uint8), cv2.MORPH_OPEN, ker)
             cs, _ = cv2.findContours(th, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE); c = []
@@ -212,7 +274,7 @@ class Reader:
         # The perforations are as bright as the light behind the film, in general the brightest thing in the image.
         # When the light is uneven, or a bright area is left unmasked beside the film, they are darker than the
         # brightest part: lower levels are then tried, and the one showing the most perforations in line is kept.
-        best = at(np.percentile(small, 97) * 0.9)
+        best = at(p97 * 0.9)
         if best is not None and len(best[0]) >= 3: return best
         for frac in (0.85, 0.75, 0.65, 0.55, 0.45, 0.35):
             r = at(frac * top)
@@ -254,14 +316,14 @@ class Reader:
                     if q > bar: C = C2; quick = True; break
             def search():
                 """the block's place from scratch: every orientation still possible, a grid of shifts and sizes"""
-                best = None
-                for k in (range(8) if self.K is None else (self.K,)):
-                    for ds in np.arange(-8, 9, 4) * sc:
-                        for dy in np.arange(-20, 21, 4) * sc:
-                            for dx in np.arange(-20, 21, 4) * sc:
-                                Cc = C0 + [dx, dy] + np.array([[-1, -1], [1, -1], [-1, 1], [1, 1]]) * ds / 2
-                                qq = score(*dots(s, Cc), k)
-                                if best is None or qq > best[0]: best = (qq, k, Cc)
+                ks = list(range(8)) if self.K is None else [self.K]; places = []; sco = []
+                for ds in np.arange(-8, 9, 4) * sc:
+                    for dy in np.arange(-20, 21, 4) * sc:
+                        for dx in np.arange(-20, 21, 4) * sc:
+                            Cc = C0 + [dx, dy] + np.array([[-1, -1], [1, -1], [-1, 1], [1, 1]]) * ds / 2
+                            dv = dots(s, Cc); places.append(Cc); sco.append([score(*dv, k) for k in ks])      # one reading serves every orientation
+                sco = np.array(sco).T; ki, pi = np.unravel_index(int(np.argmax(sco)), sco.shape)           # first best, orientations in order
+                best = (sco[ki, pi], ks[ki], places[pi])
                 self.bestq = max(self.bestq, float(best[0]))
                 if best[0] < 0.65: return None
                 qf, Cf = fit(s, best[2], best[1], (6 * sc, 3 * sc, 1.5 * sc, .75 * sc, .4 * sc, .2 * sc))

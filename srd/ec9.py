@@ -147,12 +147,18 @@ def spectrum(r):
             if ch>=1 and r['phase'][(ch-1)*19+j]: cf=-cf
             sp[ch,:,k0:k1]=shape*cf
     return sp
+_LAST=[None,None]      # the frame decoded last and its result: a block is validated, then decoded, one after the other
+def _frame(bits):
+    """decode_frame without noise reconstruction, remembering the last frame so that it is not decoded twice"""
+    key=np.asarray(bits).tobytes()
+    if _LAST[0]!=key: _LAST[1]=decode_frame(None,None,bits=bits); _LAST[0]=key
+    return _LAST[1]
 def spectra(bits, rng=None, ser=True):
     """EC9 frame bits (3440) -> spec[6, 2, 256] in stream order L, R, Ls, Rs, C, LFE (same layout as decoder.spectra).
     The noise reconstruction is off for EC9 unless SER_DEFAULT is set (listening tests on Call of Duty)."""
-    r=decode_frame(None, rng if (ser and SER_DEFAULT) else None, bits=bits)
+    r=decode_frame(None, rng, bits=bits) if (ser and SER_DEFAULT and rng is not None) else _frame(bits)
     return spectrum(r)
 def validate(bits):
     """True if the band-0 MDCT value of at least 5 of the 6 channels is normalized (consistency check)."""
-    try: return decode_frame(None, None, bits=bits)['check']>=5
+    try: return _frame(bits)['check']>=5
     except Exception: return False

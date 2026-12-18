@@ -2,6 +2,19 @@
 
 ## December 2026
 
+**The block reader is about twice as fast**, for the player and the decoder alike (measured on a test trailer:
+214 s to 116 s for an export, 171 s to 101 s for a first careful pass while playing).
+- The Reed-Solomon correction is written for the two codes of a block, with tables (`srd/rsfast.py`). It gives
+  the same answer as the general library on 30,000 random damaged words and on 3,200 recorded blocks.
+- While the corners of a block are fitted, only its 514 fixed dots are sampled, against thresholds taken from one
+  full reading, instead of all 5,776 dots at every trial. The readings that are kept are full ones, as before.
+- Dot positions are computed from 76 + 76 products instead of 5,776 x 3; a block wholly inside the image needs
+  one local mean instead of two; one reading serves the eight orientations when the orientation is not known;
+  a frame is no longer decoded twice (once to validate it, once for its sound).
+The blocks read are the same to within a few in a thousand (the fit of the corners can end a fraction of a dot
+elsewhere), and every block read by both versions is identical bit for bit. Checking the fixed dots before
+attempting a correction was tried and dropped: it does not tell the blocks that will decode from the others.
+
 **More blocks read from video scans.** A film frame holds four blocks; a video shows three of them whole and the
 fourth cut between the bottom of one image and the top of the next. The two pieces are now joined much more
 often: the cut block is placed by extending the row of whole blocks, each piece is read at three places instead
