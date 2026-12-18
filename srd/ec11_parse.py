@@ -15,11 +15,15 @@ Bit 0 is the first bit of frame word 2 (word 0 is the mode word, word 1 = 0x0B40
 """
 import numpy as np
 from .ec11_vlc import decode_channel
+from .bitreader import Bits
 
 NDELTA = [13] * 5 + [5, 5]   # differences per exponent set
 
 
 def bits_int(b, p, n):
+    if b.__class__ is Bits:
+        if p + n > b.n: raise IndexError('past the end of the frame')
+        return (b.big >> (b.n - p - n)) & ((1 << n) - 1)
     v = 0
     for k in range(n):
         v = v * 2 + int(b[p + k])

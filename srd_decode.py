@@ -10,6 +10,7 @@ import os as _os
 for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'): _os.environ.setdefault(_v, '1')      # one thread per process: the processes are the parallelism
 
 import argparse, os, sys, wave, numpy as np
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from collections import Counter
 from srd import blocks, decoder
@@ -98,6 +99,20 @@ def main():
     globals()['BITS'] = a.bits
     run(a.inputs, a.out, ser=not a.no_ser, workers=a.workers, max_gap=a.max_gap, restore=a.restore,
         surround_delay=a.surround_delay, conceal=a.conceal, level_mode=a.level, fast=a.fast)
+
+def _spectra_part(items, noise, reel):
+    """in a worker process or not: (block number, bits, revision) -> {block number: spectra, or None for a frame
+    whose codes the local codebooks do not hold}"""
+    from srd import decoder, ec9
+    out = {}
+    for n, bits, version in items:
+        rng = np.random.default_rng((int(reel) << 20) + int(n)) if noise else None
+        if version == 9: out[n] = ec9.spectra(bits, rng, noise)
+        else:
+            try: out[n] = decoder.spectra(bits, rng, noise)
+            except LookupError: out[n] = None
+    return out
+
 
 def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False, surround_delay=0, conceal='auto', level_mode='loud', fast=False):
     decoder.SHRINK = 0.25 if restore else 0.0
@@ -197,21 +212,29 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
     if any(found[(reel, n)]['version'] != 9 for n in allnums):
         from srd import codebooks
         if not codebooks.available(): raise SystemExit(codebooks._NEED + ('\n\n' + codebooks.FRAMES_KEPT if grids or videos else ''))
-    rng = None if a.no_ser else np.random.default_rng(0)
     if conceal == 'auto':
         conceal = 'repeat'      # measured on deliberately removed blocks: repetition keeps energy and timbre best
+    # The frames are decoded first, several processes side by side on a long reel. The noise that the format adds
+    # to each value is drawn from a generator started afresh for every frame from its block number, so the result
+    # does not depend on how the work is shared out, nor on which other frames are missing.
+    todo = [(n, found[(reel, n)]['bits'], found[(reel, n)]['version']) for n in range(nums[0], nums[-1] + 1) if (reel, n) in found]
+    nw = min(workers or max(1, (os.cpu_count() or 2) - 2), max(1, len(todo) // 1500)); decoded = {}
+    if nw > 1:
+        from srd import rsfast; rsfast.compiled()
+        size = -(-len(todo) // (4 * nw)); parts = [todo[i:i + size] for i in range(0, len(todo), size)]
+        with ProcessPoolExecutor(max_workers=nw, mp_context=mp.get_context('spawn')) as ex:
+            for k, res in enumerate(ex.map(_spectra_part, parts, [ser and not a.no_ser] * len(parts), [reel] * len(parts))):
+                decoded.update(res); log(f'  sound of the frames decoded: part {k + 1}/{len(parts)}')
+    else:
+        decoded = _spectra_part(todo, ser and not a.no_ser, reel)
     specs, last, gap, missing, holes, unknown = [], None, 0, 0, [], 0
     for n in range(nums[0], nums[-1] + 1):
         b = found.get((reel, n))
         if b is None and conceal == 'time':
             holes.append(len(specs)); missing += 1; specs.append(None); continue
         if b is not None:
-            if b['version'] == 9:
-                from srd import ec9
-                last = ec9.spectra(b['bits'], rng, ser)
-            else:
-                try: last = decoder.spectra(b['bits'], rng, ser)
-                except LookupError: b = None; unknown += 1          # a code the local codebooks do not hold: concealed
+            if decoded[n] is None: b = None; unknown += 1          # a code the local codebooks do not hold: concealed
+            else: last = decoded[n]
         if b is not None: gap = 0
         else:
             gap += 1; missing += 1

@@ -2,6 +2,22 @@
 
 ## December 2026
 
+**A whole reel decodes several times faster once its blocks are read.** The frames of a long reel are decoded
+by several processes side by side, and each frame faster (its fields are read with a shift on one integer
+instead of bit by bit, each band is handled at once). On 42 s of a revision 11 reel: 37 s to 18 s with one
+process, 10 s with two. Revision 9 files come out identical to the bit. Revision 11 files differ from earlier
+versions by their noise only: the noise the format adds to each value is now drawn from a generator started
+afresh for every frame from its block number, so the result no longer depends on how the work is shared out
+or on which other frames are missing (the old and the new file are 32 dB apart, which is the level of that
+noise).
+
+**Opening a file in the player is quicker.** The reading processes are kept from one source to the next and get
+ready while the page opens, instead of being started again for every file: first blocks after 8 s instead of
+31 s on the first file opened, on the test machine.
+
+Tried and not kept: compiling the reading of the dots with Numba (OpenCV already does it as fast; 3 % at best),
+and a faster transform for the sound synthesis (it is 0.4 s for 6 s of sound, not worth it).
+
 **Faster again, mostly on damaged scans.** Measured on samples of two test videos, reader alone, against the
 version before the speed work: 3.5 times faster on a clean trailer, and on a badly damaged one 42 s to 16 s
 since the last entry, with the same blocks.

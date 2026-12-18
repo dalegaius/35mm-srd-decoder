@@ -20,7 +20,11 @@ CPL_EQ_DB=[0.0]*19
 # optique de Call of Duty, l'équilibre des bandes composites 20 à 35 tombe à +- 3 dB sans aucune constante ajustée.
 CPL_SHIFT=0
 CPL_ROUGH_MAX=2.5      # écart moyen admis entre niveaux de couplage de bandes voisines (0,7 en temps normal)                                      # bandes par groupe : L (+ composite), R, Ls, Rs, C, LFE
+from .bitreader import Bits, wrap
 def F(b,p,n):
+    if b.__class__ is Bits:                 # the whole frame as one integer: a shift and a mask
+        if p<0 or p+n>b.n: raise IndexError('past the end of the frame')
+        return (b.big>>(b.n-p-n))&((1<<n)-1)
     v=0
     for k in range(n): v=v*2+int(b[p+k])
     return v
@@ -113,6 +117,7 @@ def quality_old(b,a,rem,stop):
     return ok
 def decode_frame(words,ser=None,bits=None):
     b=bits if bits is not None else ((np.array(words[2:217],np.int64)[:,None]>>np.arange(15,-1,-1))&1).reshape(-1)
+    b=wrap(b)
     X,f,cpe,cpm,phase=side(b)
     a,rem,stop=allocate(X,f,raw=side.RAW)
     m,end,starts=mantissas(b,a,rem,stop,ser)

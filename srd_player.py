@@ -141,6 +141,31 @@ def warm():
     return True
 
 
+_POOLS = {}; _POOL_LOCK = threading.Lock()
+
+
+class shared_pool:
+    """The reading processes, kept from one source to the next: starting thirty of them and loading their
+    libraries takes several seconds, and it used to be done again every time a file was opened.
+    Used as `with shared_pool(n) as ex:`; leaving the block does not stop them."""
+    def __init__(self, workers): self.workers = workers
+
+    def __enter__(self):
+        import multiprocessing, atexit
+        with _POOL_LOCK: return self._get(multiprocessing, atexit)
+
+    def _get(self, multiprocessing, atexit):
+        ex = _POOLS.get(self.workers)
+        if ex is None or getattr(ex, '_broken', False):
+            ex = ProcessPoolExecutor(max_workers=self.workers, mp_context=multiprocessing.get_context('spawn'))      # spawn: required by the RAW reader
+            ex.warm = [ex.submit(warm) for _ in range(self.workers)]                # workers import their modules meanwhile
+            if not _POOLS: atexit.register(lambda: [e.shutdown(wait=False, cancel_futures=True) for e in _POOLS.values()])
+            _POOLS[self.workers] = ex
+        return ex
+
+    def __exit__(self, *a): return False
+
+
 def packed(bits):
     """the 3,440 audio bits of a frame, in 430 bytes"""
     return np.packbits(np.asarray(bits, np.uint8)[:3440]).tobytes()
@@ -319,9 +344,8 @@ class Session:
             W = self.opts['workers']
             from srd import rsfast
             self.compiled = rsfast.compiled()          # compiles the error correction once, before the workers need it
-            import multiprocessing
-            with ProcessPoolExecutor(max_workers=W, mp_context=multiprocessing.get_context('spawn')) as ex:      # spawn: required by the RAW reader
-                warm_f = [ex.submit(warm) for _ in range(W)]                # workers import their modules meanwhile
+            with shared_pool(W) as ex:
+                warm_f = ex.warm
                 if photos:
                     self.run_photos_setup()
                 else:
@@ -352,7 +376,8 @@ class Session:
                 starts = list(range(0, self.nframes, self.chunk)); pending = {}
                 while True:
                     if self.stopped:                                  # another source was opened: drop what is left
-                        ex.shutdown(wait=False, cancel_futures=True); break
+                        for f in pending: f.cancel()
+                        break
                     for f in [f for f in pending if f.done()]:
                         s = pending.pop(f)
                         try: self.add(*f.result())
@@ -392,7 +417,8 @@ class Session:
                         if not left or len(pending) >= W + 2: time.sleep(0.02); continue
                         target = left.pop(0); strips = take(target)
                         if strips: pending[ex.submit(work_strips, np.stack(strips), target, min(self.chunk, self.nframes - target), self.orient, not first_fast, self.hint[0], self.hint[1])] = target
-                    if self.stopped: ex.shutdown(wait=False, cancel_futures=True)
+                    if self.stopped:
+                        for f in pending: f.cancel()
                     elif redo: self.note = f'second reading: {len(self.spec) - before} more blocks'
                 if not photos: src.close()
                 if not self.spec and self.frames_bits:                 # blocks read, but no codebooks to decode their sound
@@ -758,6 +784,7 @@ def main():
     import srd_decode
     srd_decode.BITS = a.bits
     A = App(base)
+    if not a.export: threading.Thread(target=lambda: shared_pool(base['workers']).__enter__(), daemon=True).start()      # the processes get ready while the page opens
     if a.export:
         if not a.source: sys.exit('--export needs a source')
         if a.quality is None: base['quality'] = 'best'; base['fast'] = False

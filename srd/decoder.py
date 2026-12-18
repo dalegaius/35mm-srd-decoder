@@ -6,6 +6,7 @@ DCT, half-block 1 a modified DST, N = 512, hop 256, KBD window alpha 4.
 import numpy as np
 from .ec11_parse import parse
 from . import codebooks
+from .bitreader import Bits, wrap
 
 WIDTHS = [1, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 10, 13, 16, 20, 26, 36, 56]   # coefficients per band (217)
 START = np.cumsum([0] + WIDTHS)[:-1]
@@ -37,6 +38,7 @@ def _init():          # kept for callers of the former interface
     pass
 
 def _peek(bits, p, n):
+    if bits.__class__ is Bits and p + n <= bits.n: return (bits.big >> (bits.n - p - n)) & ((1 << n) - 1)
     v = 0
     for k in range(n): v = v * 2 + (int(bits[p + k]) if p + k < len(bits) else 0)
     return v
@@ -47,7 +49,8 @@ def _slots(r):
     return s + [(5, b, r['exps'][5][b]) for b in range(6)]
 
 def alloc_index(r, b, x):
-    xm = max(sum(r['exps'], []))
+    xm = r.get('xm')
+    if xm is None: xm = r['xm'] = max(sum(r['exps'], []))        # the largest exponent of the frame, worked out once
     v = xm - x + BTAB[b] + (4 if b >= 14 else 0) + (r['f6'] - 32)
     if v > 0: v = max(v, 8)
     v = min(max(v, 0), 36)
@@ -60,7 +63,7 @@ def _shrink(v, T):
 
 def decode_mantissas(bits, r, rng=None, ser=True):
     """-> list of (group, band, values[]) ; values interleaved (half-block 0, half-block 1) per coefficient."""
-    _init(); p = r['mant_start']; out = []
+    _init(); p = r['mant_start']; out = []; bits = wrap(bits)
     for g, b, x in _slots(r):
         vals = []
         if b < 2:
@@ -88,7 +91,7 @@ def decode_mantissas(bits, r, rng=None, ser=True):
             if SHRINK and q[0] != 'zero':
                 T = step(a); vals = [_shrink(v, T) for v in vals]
             if ser and rng is not None and x < 20:       # statistically enhanced reconstruction
-                T = step(a); vals = [v + rng.uniform(-T, T) for v in vals]
+                T = step(a); vals = (np.array(vals) + rng.uniform(-T, T, len(vals))).tolist()      # one draw for the band: the same numbers as one draw per value
         out.append((g, b, vals))
     return out, p
 
@@ -96,7 +99,7 @@ def validate(bits, r=None):
     """Strict check for frames recovered with erasures: in-range exponents and a parse that ends at
     the data end (within 16 bits of the last non-zero bit)."""
     try:
-        r = r or parse(bits)
+        bits = wrap(bits); r = r or parse(bits)
         ex = sum(r['exps'], [])
         if min(ex) < 0 or max(ex) > 30: return False
         try: _, end = decode_mantissas(bits, r, None, False)
@@ -120,16 +123,16 @@ def data_end(bits):
 
 def spectra(bits, rng=None, ser=True):
     """-> spec[6, 2, 256] for channels in stream order (L, R, Ls, Rs, C, LFE)."""
-    r = parse(bits); dec, _ = decode_mantissas(bits, r, rng, ser)
+    bits = wrap(bits); r = parse(bits); dec, _ = decode_mantissas(bits, r, rng, ser)
     sp = np.zeros((6, 2, M)); comp = {}
     for g, b, vals in dec:
         x = r['exps'][g][b] if (g < 5 and b < 14) else (r['exps'][6][b - 14] if b >= 14 else r['exps'][5][b])
         sc = 2.0 ** (-x); c0 = START[b]
         if b == 0: sp[g, 0, 0] = vals[0] * sc; continue
-        for i in range(WIDTHS[b]):
-            v0, v1 = vals[2 * i] * sc, vals[2 * i + 1] * sc
-            if b >= 14: comp[c0 + i] = (v0, v1)
-            else: sp[g, 0, c0 + i] = v0; sp[g, 1, c0 + i] = v1
+        v = np.array(vals).reshape(-1, 2) * sc; w = WIDTHS[b]                 # the band at once: (half-block 0, half-block 1) per coefficient
+        if b >= 14:
+            for i in range(w): comp[c0 + i] = (v[i, 0], v[i, 1])
+        else: sp[g, 0, c0:c0 + w] = v[:, 0]; sp[g, 1, c0:c0 + w] = v[:, 1]
     # Coupling (bands 14-19, above about 4.7 kHz). The composite only gives the SHAPE of each band: it is brought to
     # unit RMS over the band (both half-blocks). Each channel then has its own ABSOLUTE level per band,
     # (m + 16) / 32 * 2^-E with E = e + 3 * c2[channel]: e and m are the channel's 4-bit exponent and mantissa for
