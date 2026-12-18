@@ -30,17 +30,19 @@ def _fast_syndromes(msg, nsym, fcr=0, generator=2):
 rs.rs_calc_syndromes = _fast_syndromes
 _addr = lambda a: ((int(a) - 1) // 38, (int(a) - 1) % 38)
 
+GIVE_UP = -1       # first round: a block with at most this many outer codewords clean or correcting by themselves is given up (-1: never; 0 saves a third of the time of a block that fails and loses a few blocks in a hundred on a damaged scan)
 ERASURE_STEP = 2      # erasure counts tried: 2, 4, ... ; set to 4 for speed on large batches
 
-def _decode_cw(cw, nsym, order=None):
+def _decode_cw(cw, nsym, order=None, tried=False):
     """RS decode; on failure, retry with the k least-confident symbols as erasures.
     A decode with k erasures and e further errors uses k + 2e of the nsym check symbols; what is left over is
     the only protection against a wrong answer (with k = nsym ANY word 'decodes'). So a result is accepted only
     if k + 2e <= nsym - 4, or if it is erasures-only with k <= nsym - 2."""
-    try:
-        return rsfast.decode(cw, nsym, 120)[0], 0
-    except rsfast.Failed:
-        pass
+    if not tried:                 # tried: the caller has already found that it does not correct without erasures
+        try:
+            return rsfast.decode(cw, nsym, 120)[0], 0
+        except rsfast.Failed:
+            pass
     if order is not None:
         a = np.frombuffer(bytes(cw), np.uint8)
         for k in range(ERASURE_STEP, nsym - 1, ERASURE_STEP):
@@ -122,14 +124,25 @@ def correct(grid, conf=None, rounds=3):
     for rnd in range(rounds):
         progress = False
         if rnd == 1 and sum(syn0(o_cw(k)) for k in range(8)) < 3: break     # hopeless block: do not insist
+        # The outer codewords are taken in two passes: first those that are clean or correct by themselves, then
+        # the others with erasures. In the first round, a block where not one of the eight is clean or corrects
+        # by itself is beyond repair (on 1,270 blocks from real scans that ended up decoded, none was in that
+        # case), and the erasure attempts, which are most of the cost of a block that fails, are not made.
+        todo = []; good = 0
         for k in range(8):
             cw = o_cw(k)
-            if syn0(cw): continue
-            order = None if c is None else np.argsort(cf[oi[k]], kind='stable')
-            full, e = _decode_cw(cw, 20, order)
-            if full is None: continue
-            f[oi[k]] = np.frombuffer(full, np.uint8)
+            if syn0(cw): good += 1; continue
+            try: full = rsfast.decode(cw, 20, 120)[0]
+            except rsfast.Failed: todo.append(k); continue
+            f[oi[k]] = np.frombuffer(full, np.uint8); good += 1
             if c is not None: cf[oi[k]] = np.inf
+            progress = True
+        if rnd == 0 and good <= GIVE_UP: break
+        for k in todo:
+            if c is None: continue
+            cw = o_cw(k); full, e = _decode_cw(cw, 20, np.argsort(cf[oi[k]], kind='stable'), tried=True)
+            if full is None: continue
+            f[oi[k]] = np.frombuffer(full, np.uint8); cf[oi[k]] = np.inf
             eras += e; progress = True
         for j in range(3):
             cw = i_cw(j)

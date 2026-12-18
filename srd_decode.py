@@ -40,6 +40,7 @@ def load_grids(paths, workers=None, log=print):
         log(f'reading {len(files)} image(s) on {workers or os.cpu_count()} core(s)...')
         done = 0; nblk = 0
         import multiprocessing as mp
+        from srd import rsfast; rsfast.compiled()      # compile the error correction once, before the worker processes need it
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context('spawn')) as ex:
             futs = [ex.submit(_read_image, f) for f in files]
             for fu in as_completed(futs):

@@ -22,9 +22,10 @@ assumed. Expect rough edges, and please report what breaks.
 
 ```
 pip install -r requirements.txt
+pip install numba        # optional: reads the blocks faster
 ```
 
-Python 3.9 or later.
+Python 3.9 or later. Everything works without Numba, only slower.
 
 ## Use
 

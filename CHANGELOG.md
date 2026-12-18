@@ -2,6 +2,21 @@
 
 ## December 2026
 
+**Faster again, mostly on damaged scans.** Measured on samples of two test videos, reader alone, against the
+version before the speed work: 3.5 times faster on a clean trailer, and on a badly damaged one 42 s to 16 s
+since the last entry, with the same blocks.
+- The error correction is compiled when Numba is installed (`pip install numba`; the launchers try to install
+  it, and nothing changes without it except the speed). Same answers as the plain version on 30,000 words.
+- The sharpened strip of a frame is kept instead of being rebuilt at every reading of a block.
+- A join of two pieces of a cut block that gives the very same dots as one already tried is not corrected twice.
+- The outer codewords are taken in two passes (those that correct by themselves, then the others with
+  erasures). A quick reading gives up a block where none of the eight corrects by itself; the careful reading
+  does not, because on a damaged scan that rule loses a few blocks in a hundred.
+- The two brightness levels used to find the perforations are computed in one pass.
+Tried and not kept: giving a full correction effort to the best joins only (loses blocks on a damaged scan), and
+four ways of concealing a missing block from the phase of its neighbours (none better than repeating the
+previous block, which stays).
+
 **The block reader is about twice as fast**, for the player and the decoder alike (measured on a test trailer:
 214 s to 116 s for an export, 171 s to 101 s for a first careful pass while playing).
 - The Reed-Solomon correction is written for the two codes of a block, with tables (`srd/rsfast.py`). It gives

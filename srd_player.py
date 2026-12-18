@@ -151,7 +151,8 @@ def work_strips(strips, start, count, orient, fast, off=None, qref=None, both=Fa
     -> (start, count, list of (audio block, frame, version, reel, mode, spectra float32 [6,2,256], grid bytes))"""
     one_thread()
     from srd import blocks, decoder, ec9, scan
-    t_in = time.time(); blocks.ERASURE_STEP = 4; R = scan.Reader(orient, fast, off=off, qref=qref); res = []; seen = set()
+    t_in = time.time(); blocks.ERASURE_STEP = 4; blocks.GIVE_UP = 0 if (fast and not both) else -1      # quick reading: hopeless blocks are dropped early
+    R = scan.Reader(orient, fast, off=off, qref=qref); res = []; seen = set()
     for i in range(len(strips)): R.frame(start + i, strips[i].astype(np.float32))
     readers = [R]; got = {o[0] for o in R.out}; empty = [i for i in range(len(strips)) if start + i not in got]
     if len(R.out) < R.nperf and orient is not None and empty:
@@ -316,6 +317,8 @@ class Session:
         try:
             photos = os.path.isdir(self.source) and not self.opts.get('scan')
             W = self.opts['workers']
+            from srd import rsfast
+            self.compiled = rsfast.compiled()          # compiles the error correction once, before the workers need it
             import multiprocessing
             with ProcessPoolExecutor(max_workers=W, mp_context=multiprocessing.get_context('spawn')) as ex:      # spawn: required by the RAW reader
                 warm_f = [ex.submit(warm) for _ in range(W)]                # workers import their modules meanwhile
@@ -621,7 +624,7 @@ class Session:
             starts = list(range(0, self.nframes or 0, self.chunk))
             return dict(sid=self.sid, path=self.source, ready=self.a is not None, error=self.error, frames=(getattr(self, 'span', None) or self.nframes) if self.files is not None else self.nframes,
                         images=self.nframes, fps=self.fps, chunk=self.chunk, a=self.a,
-                        bpf=getattr(self, 'bpf', None), advance=self.advance, photos=self.files is not None, reader=getattr(self, 'reader', None), note=self.note, framing=self.framing(), careful=(None if self.files is not None else not (self.opts.get('fast', True) if self.opts.get('quality') else self.slow)), missing=((max(self.spec) - min(self.spec) + 1 - len(self.spec)) if self.spec else 0), capacity=(self.opts['workers'] * self.cost[1] / max(1e-3, self.cost[0]) / (self.fps or 24)) if self.cost[1] else None, x0=self.opts['x0'], x1=self.opts['x1'], reel=self.reel, decoded=len(self.spec),
+                        bpf=getattr(self, 'bpf', None), advance=self.advance, photos=self.files is not None, reader=getattr(self, 'reader', None), note=self.note, compiled=getattr(self, 'compiled', None), framing=self.framing(), careful=(None if self.files is not None else not (self.opts.get('fast', True) if self.opts.get('quality') else self.slow)), missing=((max(self.spec) - min(self.spec) + 1 - len(self.spec)) if self.spec else 0), capacity=(self.opts['workers'] * self.cost[1] / max(1e-3, self.cost[0]) / (self.fps or 24)) if self.cost[1] else None, x0=self.opts['x0'], x1=self.opts['x1'], reel=self.reel, decoded=len(self.spec),
                         chunks=''.join({'done': '2', 'run': '1', 'fail': '3'}.get(self.chunks.get(s), '0') for s in starts),
                         finished=bool(starts) and all(self.chunks.get(s) in ('done', 'fail') for s in starts), export=self.export,
                         name=os.path.basename(self.source), elapsed=time.time() - self.t0, workers=self.opts['workers'],

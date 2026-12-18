@@ -53,8 +53,10 @@ def dots(s, C, sh=0, sig=2, win=25, cache=None):
     if sh == 0: ss = s
     elif cache is None: ss = s + sh * (s - cv2.GaussianBlur(s, (0, 0), sig))
     else:
-        if sig not in cache: cache[sig] = s - cv2.GaussianBlur(s, (0, 0), sig)
-        ss = s + sh * cache[sig]
+        if (sh, sig) not in cache:                     # the sharpened strip itself is kept, not rebuilt at every reading
+            if sig not in cache: cache[sig] = s - cv2.GaussianBlur(s, (0, 0), sig)
+            cache[(sh, sig)] = s + sh * cache[sig]
+        ss = cache[(sh, sig)]
     x, y = pts(C); v = cv2.remap(ss, x, y, cv2.INTER_LINEAR)
     if _inside(C, s.shape):                            # the usual case: no dot to leave out, one local mean instead of two
         if win not in _ONES: _ONES[win] = np.maximum(cv2.blur(np.ones((76, 76), np.float32), (win, win)), 1e-3)
@@ -425,9 +427,12 @@ class Reader:
                 # dots that are the same in every block, and a join that gets those wrong (a piece one row off) is
                 # not tried at all.
                 cands.sort(key=lambda t: (-t[0], t[1]))
+                tried = set()
                 for m, _, d in cands:
                     if m < STITCH_MIN: break
-                    b = blocks.audio_bits(pack((d > 0).astype(np.uint8)), conf(d))
+                    G = pack((d > 0).astype(np.uint8)); key = G.tobytes()
+                    if key in tried: continue                    # two placements often give the very same dots: corrected once
+                    tried.add(key); b = blocks.audio_bits(G, conf(d))
                     if b is None: continue
                     if b['audio_block'] in have: break                                  # already read
                     if near and min(abs(b['audio_block'] - m) for m in near) > 8: continue     # unrelated number: a wrong correction, try the next read
