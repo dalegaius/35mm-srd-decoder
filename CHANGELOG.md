@@ -2,6 +2,12 @@
 
 ## December 2026
 
+**Fixed: the player read only the first film element of a video.** A scan that holds several elements one
+after the other (a leader, an advertisement, a trailer) carries several reel numbers, and the player kept
+only the blocks of the first one it met: on a test advertisement, 376 blocks out of about 6,400. It now follows
+every element and plays them in the order of the picture (6,159 blocks on the same video). The `.srd` file
+then holds one reel number per frame.
+
 **Frames of another film element are kept.** A scan can hold blocks that carry another reel number than the
 main one (a second advertisement or a trailer on the same strip). The decoder decodes the main one as before
 and now writes the others to `<name>_reel<N>.srd` instead of dropping them.

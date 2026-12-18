@@ -196,7 +196,7 @@ class Session:
     def __init__(self, source, opts):
         self.source = os.path.abspath(source); self.opts = opts; self.tmp = tempfile.mkdtemp(prefix='srd_player_')
         self.sid = int(time.time() * 1000) % 100000000; self.stopped = False
-        self.lock = threading.Lock(); self.spec = {}; self.meta = {}; self.grid = {}; self.frames_bits = {}; self.undecodable = set()
+        self.lock = threading.Lock(); self.spec = {}; self.meta = {}; self.grid = {}; self.frames_bits = {}; self.undecodable = set(); self.segs = []
         self.chunks = {}                       # start frame -> 'run' | 'done' | 'fail'
         self.orient = None; self.a = None; self.error = None; self.playhead = 0; self.export = None
         self.nframes = self.fps = self.width = self.height = None; self.reel = None; self.t0 = time.time()
@@ -376,8 +376,21 @@ class Session:
             if res and self.reel is None:
                 self.reel = collections.Counter(r[3] for r in res).most_common(1)[0][0]
             for n, fr, ver, reel, mode, sp, grid, fixed, bits in res:
-                if reel != self.reel: continue
-                self.frames_bits.setdefault(n, (bits, ver, mode))           # every corrected frame, decodable here or not
+                real = n
+                if self.files is not None:
+                    if reel != self.reel: continue
+                else:
+                    # A video can hold several film elements one after the other (a leader, an advertisement, a
+                    # trailer): each has its own reel number and its own block numbers, which can overlap. Within
+                    # one element, block number minus (blocks per frame x frame) is constant. Each element gets a
+                    # shift that puts its blocks where they play in the video, so the sound follows the picture
+                    # across the splices. The first element met keeps its own numbers.
+                    c = n - self.bpf * fr
+                    seg = next((g for g in self.segs if g[0] == reel and abs(c - g[1]) < 300), None)
+                    if seg is None:
+                        seg = (reel, c, 0 if not self.segs else int(round(self.segs[0][1] - c))); self.segs.append(seg)
+                    n = n + seg[2]
+                self.frames_bits.setdefault(n, (bits, ver, mode, real, reel))           # every corrected frame, decodable here or not
                 if sp is None: self.undecodable.add(n); continue
                 if n in self.spec: continue
                 self.spec[n] = sp; self.meta[n] = (fr, ver, mode, fixed); self.grid[n] = grid
@@ -454,7 +467,7 @@ class Session:
             if fk and self.opts.get('frames_only'):                       # asked for the frames alone
                 from srd import frames
                 B = np.unpackbits(np.frombuffer(b''.join(self.frames_bits[n][0] for n in fk), np.uint8).reshape(len(fk), 430), axis=1).astype(np.int8)
-                fpath = frames.save(self.opts['frames_only'], fk, B, [self.frames_bits[n][1] for n in fk], [self.frames_bits[n][2] for n in fk], self.reel)
+                fpath = frames.save(self.opts['frames_only'], [self.frames_bits[n][3] for n in fk], B, [self.frames_bits[n][1] for n in fk], [self.frames_bits[n][2] for n in fk], [self.frames_bits[n][4] for n in fk])
                 self.export = f'done: {fpath} ({len(fk)} frames)'; return
             if fk:                                                        # the corrected frames themselves, a few megabytes
                 B = np.unpackbits(np.frombuffer(b''.join(self.frames_bits[n][0] for n in fk), np.uint8).reshape(len(fk), 430), axis=1).astype(np.int8)
@@ -462,7 +475,7 @@ class Session:
                     try:
                         os.makedirs(os.path.join(parent, 'srd_decoded'), exist_ok=True)
                         from srd import frames
-                        fpath = frames.save(os.path.join(parent, 'srd_decoded', base), fk, B, [self.frames_bits[n][1] for n in fk], [self.frames_bits[n][2] for n in fk], self.reel); break
+                        fpath = frames.save(os.path.join(parent, 'srd_decoded', base), [self.frames_bits[n][3] for n in fk], B, [self.frames_bits[n][1] for n in fk], [self.frames_bits[n][2] for n in fk], [self.frames_bits[n][4] for n in fk]); break
                     except OSError: fpath = None
             if not ks:
                 self.export = (f'error: {len(fk)} blocks were read, but their sound cannot be decoded here: revision 11 needs codebooks.npz (see the README). The corrected frames were written to {fpath}' if fpath else 'error: nothing decoded'); return

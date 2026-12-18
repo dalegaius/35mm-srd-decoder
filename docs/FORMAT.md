@@ -205,7 +205,7 @@ container, not a Dolby format. Inside it is a compressed NumPy archive (the layo
 | `B` | the 3,440 audio bits of each frame, one byte per bit (0 or 1), after correction and de-whitening |
 | `version` | revision of each frame (9 or 11) |
 | `mode` | mode word of each frame |
-| `reel` | reel number |
+| `reel` | reel number: one for the whole file, or one per frame when the scan holds several film elements |
 
 Blocks that could not be read are simply absent from `K`. `srd/frames.py` reads and writes the file.
 
