@@ -2,6 +2,12 @@
 
 ## December 2026
 
+**The player opens frames files and points files.** A `.srd` file (yours, or one somebody sent) plays at once:
+there is nothing left to read, only the sound to decode, so it starts in a second or two. A `points.npz` file
+from `srd_prepare.py` (or its folder) is first read and corrected by `srd_photos.py`, which takes a while on a
+whole reel, then plays the same way. There is no picture in either: the page shows a card with the file name,
+and everything else works (timeline, missing blocks, level meters, export).
+
 **A whole reel decodes several times faster once its blocks are read.** The frames of a long reel are decoded
 by several processes side by side, and each frame faster (its fields are read with a shift on one integer
 instead of bit by bit, each band is handled at once). On 42 s of a revision 11 reel: 37 s to 18 s with one

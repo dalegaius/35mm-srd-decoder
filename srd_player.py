@@ -257,6 +257,31 @@ def work_photos(files, start, tmp, orient=None, fast=True, off=None, qref=None, 
     return start, len(files), res, T
 
 
+def work_frames(items, start, count):
+    """one chunk of a frames file, in a worker process: the frames are already read and corrected, only their sound
+    is left to decode. items: (block number, position in the timeline, revision, reel, mode, 430 bytes, grid bytes)"""
+    one_thread()
+    from srd import decoder, ec9
+    res = []
+    for n, fr, ver, reel, mode, raw, grid in items:
+        bits = np.unpackbits(np.frombuffer(raw, np.uint8))[:3440].astype(np.int8)
+        try: sp = (ec9.spectra(bits, None, False) if ver == 9 else decoder.spectra(bits, None, False)).astype(np.float32)
+        except LookupError: sp = None
+        res.append((n, fr, ver, reel, mode, sp, grid, 0, raw))
+    return start, count, res, None
+
+
+def frames_source(path):
+    """-> 'srd' for a frames file, 'points' for the dots read from photographs (points.npz, alone or in its
+    folder), None for a video or a folder of images"""
+    low = path.lower()
+    if os.path.isfile(path):
+        if low.endswith('.srd') or low.endswith('_trames.npz'): return 'srd'
+        if os.path.basename(low) == 'points.npz': return 'points'
+    elif os.path.isdir(path) and os.path.exists(os.path.join(path, 'points.npz')): return 'points'
+    return None
+
+
 class Session:
     def __init__(self, source, opts):
         self.source = os.path.abspath(source); self.opts = opts; self.tmp = tempfile.mkdtemp(prefix='srd_player_')
@@ -346,6 +371,8 @@ class Session:
             self.compiled = rsfast.compiled()          # compiles the error correction once, before the workers need it
             with shared_pool(W) as ex:
                 warm_f = ex.warm
+                if frames_source(self.source):
+                    self.run_frames(ex, frames_source(self.source)); return
                 if photos:
                     self.run_photos_setup()
                 else:
@@ -432,6 +459,58 @@ class Session:
         except Exception as e:
             self.error = str(e)
             if self.export in ('wait', 'writing'): self.export = 'error: ' + str(e)
+
+    def run_frames(self, ex, kind):
+        """A frames file (.srd), or the dots read from photographs (points.npz): there is no picture to follow,
+        only sound. The blocks are laid on a timeline in the order of the file, a gap in their numbers leaving
+        as many missing blocks, and their sound is decoded by the worker processes."""
+        from srd import frames
+        path = self.source
+        if kind == 'points':
+            # the dots of every block of every photograph: read, corrected and put in order by srd_photos.py
+            folder = path if os.path.isdir(path) else os.path.dirname(path)
+            self.note = 'reading the blocks from the dots of the photographs (this takes a while on a whole reel)...'
+            out = os.path.join(self.tmp, 'points'); here = os.path.dirname(os.path.abspath(__file__))
+            pr = subprocess.Popen([python_exe(), '-u', os.path.join(here, 'srd_photos.py'), folder, '-o', out, '--no-audio', '--workers', str(self.opts['workers'])],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+            last = ''
+            for line in pr.stdout:
+                if self.stopped: pr.kill(); return
+                if line.strip(): last = line.strip(); self.note = 'reading the blocks from the dots of the photographs: ' + last[:120]
+            pr.wait(); path = out + frames.EXT
+            if not os.path.exists(path): raise RuntimeError('the blocks could not be read from these points: ' + (last or f'srd_photos.py ended with code {pr.returncode}'))
+        fr = frames.load(path)
+        if not fr: raise RuntimeError('no frame in this file')
+        self.bpf = BPS / 24.0; self.fps = 24.0; self.width, self.height = 640, 360; self.advance = 0.0; self.orient = 0; self.framesmode = True
+        items = []; pos = 0; prev = None
+        for b in fr:
+            if prev is not None:
+                step = b['audio_block'] - prev['audio_block']
+                pos += step if (b['reel'] == prev['reel'] and 0 < step <= 400) else 1       # a gap in the numbers: that many blocks are missing
+            prev = b; items.append((int(b['audio_block']), int(pos / self.bpf), int(b['version']), int(b['reel']), int(b['mode']), packed(b['bits']), b''))
+        self.nframes = items[-1][1] + 1; self.reel = items[0][3]
+        import cv2
+        card = np.full((360, 640, 3), 24, np.uint8)
+        for k, text in enumerate((os.path.basename(self.source), f'{len(items)} frames: sound only, no picture')):
+            cv2.putText(card, text[:60], (24, 150 + 44 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.7 if k else 0.8, (200, 200, 200), 1, cv2.LINE_AA)
+        self.card = cv2.imencode('.jpg', card)[1].tobytes()
+        starts = list(range(0, self.nframes, self.chunk)); by = {}
+        for it in items: by.setdefault(it[1] // self.chunk * self.chunk, []).append(it)
+        self.note = None; pending = {}; W = self.opts['workers']
+        while not self.stopped:
+            for f in [f for f in pending if f.done()]:
+                s = pending.pop(f)
+                try: self.add(*f.result())
+                except Exception as e: self.chunks[s] = 'fail'; self.error = f'frames {s}+: {e}'
+            left = [s for s in starts if s not in self.chunks]
+            if not left and not pending: break
+            if not left or len(pending) >= W + 2: time.sleep(0.02); continue
+            want = (max(0, int(self.playhead)) // self.chunk) * self.chunk          # what is about to be played first
+            s = next((x for x in left if x >= want), left[0]); self.chunks[s] = 'run'
+            if s not in by: self.chunks[s] = 'done'; continue                        # nothing but missing blocks there
+            pending[ex.submit(work_frames, by[s], s, min(self.chunk, self.nframes - s))] = s
+        for f in pending: f.cancel()
+        if self.export == 'wait' and not self.stopped: self.write_wav()
 
     def run_photos_setup(self):
         """a folder of still images: photographs of the track that overlap, or the frames of a scan. Finds, on a few
@@ -650,7 +729,7 @@ class Session:
             starts = list(range(0, self.nframes or 0, self.chunk))
             return dict(sid=self.sid, path=self.source, ready=self.a is not None, error=self.error, frames=(getattr(self, 'span', None) or self.nframes) if self.files is not None else self.nframes,
                         images=self.nframes, fps=self.fps, chunk=self.chunk, a=self.a,
-                        bpf=getattr(self, 'bpf', None), advance=self.advance, photos=self.files is not None, reader=getattr(self, 'reader', None), note=self.note, compiled=getattr(self, 'compiled', None), framing=self.framing(), careful=(None if self.files is not None else not (self.opts.get('fast', True) if self.opts.get('quality') else self.slow)), missing=((max(self.spec) - min(self.spec) + 1 - len(self.spec)) if self.spec else 0), capacity=(self.opts['workers'] * self.cost[1] / max(1e-3, self.cost[0]) / (self.fps or 24)) if self.cost[1] else None, x0=self.opts['x0'], x1=self.opts['x1'], reel=self.reel, decoded=len(self.spec),
+                        bpf=getattr(self, 'bpf', None), advance=self.advance, photos=self.files is not None, reader=getattr(self, 'reader', None), note=self.note, compiled=getattr(self, 'compiled', None), framing=self.framing(), soundonly=bool(getattr(self, 'framesmode', False)), careful=(None if (self.files is not None or getattr(self, 'framesmode', False)) else not (self.opts.get('fast', True) if self.opts.get('quality') else self.slow)), missing=((max(self.spec) - min(self.spec) + 1 - len(self.spec)) if self.spec else 0), capacity=(self.opts['workers'] * self.cost[1] / max(1e-3, self.cost[0]) / (self.fps or 24)) if self.cost[1] else None, x0=self.opts['x0'], x1=self.opts['x1'], reel=self.reel, decoded=len(self.spec),
                         chunks=''.join({'done': '2', 'run': '1', 'fail': '3'}.get(self.chunks.get(s), '0') for s in starts),
                         finished=bool(starts) and all(self.chunks.get(s) in ('done', 'fail') for s in starts), export=self.export,
                         name=os.path.basename(self.source), elapsed=time.time() - self.t0, workers=self.opts['workers'],
@@ -671,7 +750,7 @@ class App:
         if os.path.isfile(path) and os.path.splitext(path)[1].lower() in ('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.dng', '.cr2', '.cr3', '.nef', '.arw', '.raf', '.orf', '.rw2', '.pef'):
             path = os.path.dirname(path)                               # one image chosen: take its folder
         folder = os.path.isdir(path); o = dict(self.base)
-        if o.get('advance_default'): o['advance'] = 0.0 if folder and not o.get('scan') else 26.0
+        if o.get('advance_default'): o['advance'] = 0.0 if (folder and not o.get('scan')) or frames_source(path) else 26.0
         if o.get('quality') is None: o['fast'] = not folder            # images: careful reading; video: one read per block
         with self.lock:
             if self.S is not None: self.S.close()
@@ -683,7 +762,7 @@ class App:
         process of its own: window toolkits want the main thread, which here belongs to the server."""
         code = ("import tkinter as tk; from tkinter import filedialog; r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); r.update(); "
                 + ("p = filedialog.askdirectory(parent=r, title='Folder of images of the SR-D track')" if kind == 'folder'
-                   else "p = filedialog.askopenfilename(parent=r, title='Film scan with an SR-D track (video file)')")
+                   else "p = filedialog.askopenfilename(parent=r, title='Video scan with an SR-D track, frames file (.srd) or points.npz')")
                 + "; import sys; sys.stdout.buffer.write((p or '').encode('utf-8'))")
         r = subprocess.run([python_exe(), '-c', code], capture_output=True, **_hidden())
         if r.returncode: raise RuntimeError((r.stderr.decode('utf-8', 'replace').strip().splitlines() or ['?'])[-1])
@@ -720,6 +799,7 @@ def make_handler(A):
                     if 'advance' in q and S.files is None: S.advance = float(q['advance'])
                     return self.send(200, S.status())
                 if u.path == '/frame':
+                    if getattr(S, 'card', None): return self.send(200, S.card, 'image/jpeg')      # a frames file: no picture
                     p = os.path.join(S.tmp, 'prev', f'f_{int(q["i"]):06d}.jpg')
                     if not os.path.exists(p): return self.send(404, b'', 'text/plain')
                     return self.send(200, open(p, 'rb').read(), 'image/jpeg')
@@ -738,7 +818,7 @@ def make_handler(A):
                     n = int(q['b'])
                     with S.lock:
                         g = S.grid.get(n); m = S.meta.get(n)
-                    if g is None: return self.send(404, b'', 'text/plain')
+                    if not g: return self.send(404, b'', 'text/plain')       # not read yet, or a frames file (it holds no dots)
                     return self.send(200, dict(grid=base64.b64encode(g).decode(), frame=m[0], version=m[1], mode=m[2], fixed=m[3]))
                 if u.path == '/export':
                     if S.status()['finished']:

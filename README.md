@@ -71,7 +71,7 @@ and an estimate of the time left.
 python srd_player.py
 ```
 
-or double-click `Play SR-D (Windows).bat`. A page opens in your browser. **Open video...** and **Open image
+or double-click `Play SR-D (Windows).bat`. A page opens in your browser. **Open file...** and **Open image
 folder...** choose the source; another one can be opened at any time without restarting the tool (a path
 can also be pasted in the field next to the buttons, or given on the command line, or dropped on the
 launcher). The page shows the scan and plays the
@@ -80,6 +80,9 @@ six channels. The scan is read and decoded in parallel, a little ahead of the pl
 many cores this keeps up with playback, on a small one it buffers. `Export WAV` writes the three WAV files to
 a `srd_decoded` folder next to the scan; `python srd_player.py scan.mp4 --export` does the same without the
 player, with more careful reading.
+
+**Open file...** also takes a `.srd` frames file, which plays at once (sound only, there is no picture in it),
+and a `points.npz` file written by `srd_prepare.py`, whose blocks are read first.
 
 On film the digital sound is printed ahead of the picture it belongs to, nominally by 26 frames. The player
 applies that advance, and the field next to the Play button changes it while playing: scans are not always

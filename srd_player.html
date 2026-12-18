@@ -68,9 +68,9 @@
     <button id="export" class="ghost" disabled>Export WAV</button>
   </div>
   <div class="controls source">
-    <button id="openfile" class="ghost">Open video...</button>
+    <button id="openfile" class="ghost" title="a video scan, a frames file (.srd) or a points.npz file">Open file...</button>
     <button id="openfolder" class="ghost">Open image folder...</button>
-    <input id="path" type="text" placeholder="or paste the path of a video or of a folder of images, then Enter" spellcheck="false">
+    <input id="path" type="text" placeholder="or paste the path of a video, of a folder of images or of a .srd file, then Enter" spellcheck="false">
     <button id="openpath" class="ghost">Open</button>
   </div>
   <div id="speed" class="label" style="margin-top:10px"></div>
@@ -145,7 +145,7 @@ async function poll() {
       if (st.framing && !m) m = st.framing;
       $('msg').textContent = m; $('msg').className = '';
       const done = (st.chunks.match(/2/g) || []).length;
-      $('stats').textContent = 'reel ' + st.reel + '  ·  ' + st.decoded + ' blocks' + (st.finished && st.decoded ? ' (' + st.missing + ' missing, concealed)' : '') + '  ·  ' + Math.round(100 * done / st.chunks.length) + '% of the scan' + (st.careful === true ? '  ·  careful reading' : st.careful === false ? '  ·  quick reading (this computer is too slow for the careful one in real time)' : '') + (st.capacity ? '  ·  careful reading possible at ' + st.capacity.toFixed(1) + ' x real time' : '') + (st.compiled === false ? '  ·  Numba not installed (pip install numba makes the reading faster)' : '');
+      $('stats').textContent = 'reel ' + st.reel + '  ·  ' + st.decoded + ' blocks' + (st.finished && st.decoded ? ' (' + st.missing + ' missing, concealed)' : '') + '  ·  ' + Math.round(100 * done / st.chunks.length) + '% of the scan' + (st.soundonly ? '  ·  frames file: sound only' : '') + (st.careful === true ? '  ·  careful reading' : st.careful === false ? '  ·  quick reading (this computer is too slow for the careful one in real time)' : '') + (st.capacity ? '  ·  careful reading possible at ' + st.capacity.toFixed(1) + ' x real time' : '') + (st.compiled === false ? '  ·  Numba not installed (pip install numba makes the reading faster)' : '');
       $('detail').textContent = st.detail || '';
       $('speed').textContent = st.photos ? (st.finished ? 'all images read' : 'reading the images at ' + (st.photo_speed ? st.photo_speed.toFixed(1) : '?') + ' x real time  ·  ' + st.workers + ' processes  ·  ' + (st.reader || '') + ' reader') : st.finished ? 'whole scan decoded' : ('decoding at ' + (st.speed ? st.speed.toFixed(1) : '?') + ' x real time' + (st.read_fps ? '  ·  video read at ' + Math.round(st.read_fps) + ' frames/s (film: ' + Math.round(st.fps) + ')' : '') + '  ·  ' + st.workers + ' processes');
     }
