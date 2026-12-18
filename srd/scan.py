@@ -136,6 +136,18 @@ def single_block(s):
     return G, cf
 
 
+STITCH_MIN = 0.9        # a join whose fixed dots match less than this is not worth a correction attempt
+
+
+def _pairs(rb, rt):
+    """the reads of the two halves of a cut block, paired. Each half was read at one or several places, with the
+    same list of sharpening settings at each: same place and same sharpening first, then the other combinations
+    of places."""
+    (pb, sb), (pt, st) = rb, rt; n = len(sb) // pb
+    order = sorted(((i, j) for i in range(pb) for j in range(pt)), key=lambda ij: (ij[0] != ij[1], ij[0] + ij[1]))
+    return [(sb[i * n + k], st[j * n + k]) for i, j in order for k in range(n)]
+
+
 class Reader:
     def __init__(self, orient=None, fast=True, halves=True, off=None, qref=None):
         self.K = orient; self.fast = fast; self.halves = halves      # halves: keep the blocks cut at the edges, to join them later
@@ -144,6 +156,8 @@ class Reader:
         # fit is accepted when it comes close to it; a fixed bar would send every block of a softer source to the
         # full search, which costs ten times more.
         self.qref = qref; self.qs = []; self.nquick = 0; self.nfull = 0
+        self.cover = []
+        self.nperf = 0; self.bestq = 0.0      # frames where perforations were seen; best match of the fixed pattern in a full search
         self.memo = {}          # grid bytes -> (decoded audio block or None, block fully consistent): a block is corrected once
 
     def check(self, G, cf):
@@ -213,6 +227,7 @@ class Reader:
         res = self.perforations(s)
         if res is None: return 0
         P, u = res; v = np.array([u[1], -u[0]])                      # u along the film, v across it
+        self.nperf += 1
         gaps = np.diff(P @ u); pitch = float(np.median(gaps)); sc = pitch / 518.0      # sc = 1 for a 4K scan of whole frames
         side = pitch / 4.75 * 2.45; hs = side / 2
         corners = lambda c: np.array([c - v * hs - u * hs, c + v * hs - u * hs, c - v * hs + u * hs, c + v * hs + u * hs])
@@ -247,9 +262,10 @@ class Reader:
                                 Cc = C0 + [dx, dy] + np.array([[-1, -1], [1, -1], [-1, 1], [1, 1]]) * ds / 2
                                 qq = score(*dots(s, Cc), k)
                                 if best is None or qq > best[0]: best = (qq, k, Cc)
+                self.bestq = max(self.bestq, float(best[0]))
                 if best[0] < 0.65: return None
                 qf, Cf = fit(s, best[2], best[1], (6 * sc, 3 * sc, 1.5 * sc, .75 * sc, .4 * sc, .2 * sc))
-                return qf, Cf, best[1]
+                self.bestq = max(self.bestq, float(qf)); return qf, Cf, best[1]
             if not quick:
                 self.nfull += 1; r = search()
                 if r is None: continue
@@ -281,11 +297,22 @@ class Reader:
         if self.halves and abs(u[1]) > 0.98 and len(good) >= 2:      # blocks cut at the top and at the bottom of the frame
             steps = np.round(np.diff([C[:, 1].mean() for C in good]) / pitch).clip(1)
             D = np.mean([(good[t + 1] - good[t]) / steps[t] for t in range(len(good) - 1)], 0)
+            if not self.fast:
+                # careful reading. The cut blocks are placed by extending the row of whole blocks, so the corners of
+                # those are fitted finely first. Then each half is read at three places (two in a quick reading): moved as a whole, keeping the
+                # shape of its neighbours (corners that fall outside the image cannot wander); fitted freely; and
+                # fitted freely from the first of those.
+                good = [fit(s, C, self.K, (.5 * sc, .25 * sc, .12 * sc))[1] for C in good]
+                D = np.mean([(good[t + 1] - good[t]) / steps[t] for t in range(len(good) - 1)], 0)
             for name, Cp in (('top', good[0] - D), ('bot', good[-1] + D)):
                 q, Cr = fit(s, Cp.copy(), self.K, (1.5 * sc, .6 * sc, .25 * sc))
+                qr, Crr = fit_shift(s, Cp.copy(), self.K, (1.5 * sc, .6 * sc, .25 * sc, .12 * sc)); q = max(q, qr)
+                places = [Crr, Cr] if self.fast else [Crr, Cr, fit(s, Crr.copy(), self.K, (.5 * sc, .25 * sc))[1]]      # quick reading: two places, at no cost in time
                 reads = []
-                for sh, sig, win in ((3, 2, 25), (0, 1, 15), (2, 2, 25)) if self.fast else ((3, 2, 25), (0, 1, 15), (2, 2, 25), (5, 3, 25), (8, 3, 35)):
-                    d, valid = dots(s, Cr, sh, sig, win, cache); reads.append((DIH[self.K](d).astype(np.float32), DIH[self.K](valid).copy()))
+                for Cx in places:
+                    for sh, sig, win in ((3, 2, 25), (0, 1, 15), (2, 2, 25)) if self.fast else ((3, 2, 25), (0, 1, 15), (2, 2, 25), (5, 3, 25), (8, 3, 35)):
+                        d, valid = dots(s, Cx, sh, sig, win, cache); reads.append((DIH[self.K](d).astype(np.float32), DIH[self.K](valid).copy()))
+                reads = (len(places), reads)
                 self.partial[(fi, name)] = (q, reads)
         return len(good)
 
@@ -300,14 +327,15 @@ class Reader:
         for fi in sorted({f for f, sd in self.partial if sd == 'bot'}):
             if (fi + 1, 'top') not in self.partial: continue
             qb, rb = self.partial[(fi, 'bot')]; qt, rt = self.partial[(fi + 1, 'top')]
-            if (rb[0][1] | rt[0][1]).mean() < 0.85: continue
+            if (rb[1][0][1] | rt[1][0][1]).mean() < 0.85: continue
             near = [m for f in (fi, fi + 1) for m in nums.get(f, [])]
-            for (db, vb), (dt, vt) in zip(rb, rt):               # same sharpening on both sides
+            for (db, vb), (dt, vt) in _pairs(rb, rt):               # same sharpening on both sides
                 na = np.where(vb, db / (db[vb].std() + 1e-9), 0); nb = np.where(vt, dt / (dt[vt].std() + 1e-9), 0)
                 d = np.where(np.abs(na) >= np.abs(nb), na, nb); G = pack((d > 0).astype(np.uint8)); C = conf(d)
                 n = _number(G, C)
                 if n is None: continue
-                if n in have or (near and min(abs(n - m) for m in near) > 8): break      # already read, or unrelated number
+                if n in have: break                                                  # already read
+                if near and min(abs(n - m) for m in near) > 8: continue               # unrelated number
                 res.append((fi + 1, 1, min(qb, qt), G, C)); have.add(n); break
         return res
 
@@ -323,13 +351,24 @@ class Reader:
             for fi in sorted({f for f, sd in self.partial if sd == 'bot'}):
                 if (fi + 1, 'top') not in self.partial: continue
                 qb, rb = self.partial[(fi, 'bot')]; qt, rt = self.partial[(fi + 1, 'top')]
-                if (rb[0][1] | rt[0][1]).mean() < 0.85: continue
+                self.cover.append(float((rb[1][0][1] | rt[1][0][1]).mean()))      # how much of the cut block the two images show
+                if self.cover[-1] < 0.85: continue
                 near = [m for f in (fi, fi + 1) for m in nums.get(f, [])]
-                for (db, vb), (dt, vt) in zip(rb, rt):
+                M, V = template(); cands = []
+                for (db, vb), (dt, vt) in _pairs(rb, rt):
                     na = np.where(vb, db / (db[vb].std() + 1e-9), 0); nb = np.where(vt, dt / (dt[vt].std() + 1e-9), 0)
-                    d = np.where(np.abs(na) >= np.abs(nb), na, nb); b = blocks.audio_bits(pack((d > 0).astype(np.uint8)), conf(d))
+                    d = np.where(np.abs(na) >= np.abs(nb), na, nb)
+                    cands.append((float((((d > 0) == V) & M).sum() / M.sum()), len(cands), d))
+                # Correcting a block costs far more than reading it. The joins are tried best first, judged on the
+                # dots that are the same in every block, and a join that gets those wrong (a piece one row off) is
+                # not tried at all.
+                cands.sort(key=lambda t: (-t[0], t[1]))
+                for m, _, d in cands:
+                    if m < STITCH_MIN: break
+                    b = blocks.audio_bits(pack((d > 0).astype(np.uint8)), conf(d))
                     if b is None: continue
-                    if b['audio_block'] in have or (near and min(abs(b['audio_block'] - m) for m in near) > 8): break
+                    if b['audio_block'] in have: break                                  # already read
+                    if near and min(abs(b['audio_block'] - m) for m in near) > 8: continue     # unrelated number: a wrong correction, try the next read
                     res.append((fi + 1, 1, b)); have.add(b['audio_block']); break
         return res
 

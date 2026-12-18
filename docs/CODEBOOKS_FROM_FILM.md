@@ -82,18 +82,46 @@ the exponents say that channel dominates the mix.
   not fine enough in the treble.
 - Decoding this trailer with the learned file stays within 65 dB of the dump-derived file in the worst block.
 
+**Books shared between band groups.** Several books of the same size hold exactly the same set of codes: the
+pair books of the five upper groups, the 7-level books of groups 2 and 3, the 15- and 31-level books of groups 3
+and 4, the 63-level books of groups 1 and 2, the 5-level books of groups 4 and 5. They are one book used by
+several groups, so what is seen in one group counts for the others: for each code, the value is taken from the
+group where it is sure. No two groups ever disagree on a code that is sure in both. Checked afterwards against
+the dump: **24 books and 495 of 523 codes are right**, and every code that is still wrong belongs to the three
+small books of the lowest bands. On the first reel, the worst block of the centre channel is now 75 dB below
+peak away from the dump-derived decoding (58 dB before), and the average 107 dB (85 dB before). The LFE channel
+does not change (67 dB in the worst block): it is the one that uses those three books.
+
+**The same rule gives structures, and other films check them without any reference.** A book never met on
+the first reel can be tried with the structure of each learned book of the same size, on another film, and
+judged on the end of the frames alone. On 2,736 EC11 frames read from three other video scans (a concessions
+advertisement and two leaders), the 63-level books of groups 3 and 4 turn out to be the book of groups 1 and 2:
+every one of the 51 and 151 frames that need them ends at the right place, against 84 % and 72 % with the other
+63-level book. Checked afterwards against the dump: right, values included. The learned file then holds
+**29 of the 36 books, 26 of them entirely right, and 621 of 649 code values**. It decodes 2,033 of the 2,076
+EC11 frames of the advertisement (1,831 before), within 57 dB of the dump-derived decoding in the worst block.
+The same three films confirm the 27 structures learned first: 2,486 of 2,491 frames that need no other book end
+at the right place. (In a nearly silent frame the last codes are zeros, so the frame can end up to about 30 bits
+after its last non-zero bit: the test allows 32.)
+
+Two more books are probably shared as well, the 5-level books of groups 1 and 2 with that of group 3 (best of
+196 combinations, 11 of 12 frames, the next at 10), but 16 frames are too few to keep them. The 7-level book of
+group 5 is none of the known ones, and eight different trees read its 19 frames equally well.
+
 **Knowing which books to trust without a dump.** Redo the assignment on random halves of the observations: a
 book whose values come out the same every time is right, a book whose values change is not. On our data this
 separates the wrong books from the right ones (the one exception has two neighbouring extreme levels swapped).
 
 What is still wrong or missing, and why:
 
-- **Seven books never occur** in 42 seconds of a loud reel. Nothing can be learned about them here.
-- **Two 63-level books** occur in too few frames to settle their structure.
+- **Seven books have no structure yet**: the 5-level books of groups 0 to 2 and the books of group 5 above 5
+  levels. The other films we have use them in a few dozen frames only.
 - **Small books of the lowest bands** (bands 2 to 4, three to fifteen levels): in this reel the front channels
   only use them on digital silence, and otherwise they belong to the LFE channel, for which the DTS disc has no
-  separate track. Their structure is right, their values mostly are not. This is what a quiet passage would fix.
-- A few codes seen fewer than twenty times.
+  separate track. Their structure is right, their values mostly are not. They only occur at the quietest
+  exponents (the 7-level book at one single exponent, about 100 dB below full scale), where the reference is
+  nothing but its own noise: redoing the assignment with the front channels alone, which the reference follows
+  at 0.99 in the same bands for the large books, does not settle them. This is what a quiet passage would fix.
 
 A learned file can therefore be incomplete. The decoder accepts that: a frame that needs a code the file does
 not hold is treated as unreadable and concealed.

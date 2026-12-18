@@ -140,9 +140,9 @@ photographs they appear in, so that you know what to shoot again.
 Film scans published as compressed video are a harder source: below about 98.5% of dots read correctly,
 almost no block survives the error correction. Given a video, `srd_decode.py` reads it twice: with the player's reader, which also finds where the track
 is in the frame, then with the full search of `srd_extract_video.py` on that part of the frame, the video cut
-into pieces read side by side. The two do not miss the same blocks. On a
-test trailer of 3,041 blocks, one reading left 273 holes, the other 309, and the two together 131. It takes
-about twice the time of one reading.
+into pieces read side by side. On a test trailer of 3,041 blocks, the first reading leaves 11 holes and the two
+together 9, for about two and a half times the time: `--fast` (the "Fast" box of the window) keeps the first
+reading only.
 
 ## Help the project: send us your frames
 

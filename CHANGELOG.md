@@ -2,6 +2,55 @@
 
 ## December 2026
 
+**More blocks read from video scans.** A film frame holds four blocks; a video shows three of them whole and the
+fourth cut between the bottom of one image and the top of the next. The two pieces are now joined much more
+often: the cut block is placed by extending the row of whole blocks, each piece is read at three places instead
+of one, and the careful and the quick reader are both run on the parts where blocks are missing. On a test
+trailer of 3,041 blocks the player's export goes from 2,732 to 3,026 blocks, in less time than the two readings
+of the decoder took before (2,913). On a 69 second advertisement: 5,959 of 5,960 blocks of the main element.
+
+**The player reads twice.** Playing reads each block once, for speed. Once the whole video is read, the parts
+with missing blocks are read again with the careful reader: what it recovers is there when those seconds are
+played again and in the exported files (2,508 then 3,021 blocks on the test trailer).
+
+**Far fewer concealed blocks while playing.** Playing a video used the quick reader, which missed most of the
+blocks cut between two images: about one block in six was concealed on the first pass, against one in three
+hundred in an export. Playing now starts with the careful reader and keeps it as long as the computer reads
+the film at least one and a half times faster than it plays; otherwise the quick reader takes over, and it now
+places the cut blocks the new way too, at no cost in time (458 to 513 blocks on a sample of 564). On a two-core
+machine, too slow to stay careful, the first pass of the test trailer gives 2,775 blocks instead of 2,508.
+`--quality fast` or `--quality best` still force one or the other.
+While the careful reader is in use, a chunk where block numbers are missing is gone over at once by the quick
+reader too (each recovers blocks the other misses), so the blocks are there the first time those seconds are
+played: 3,032 of the 3,041 blocks of the test trailer on the first pass, the same as the decoder. The page shows
+how many blocks are missing and which reader is in use.
+
+**No more stutter while the careful reader works.** The reading processes take every core, and the browser
+that plays the sound was left waiting. They now run below normal priority; the page keeps three seconds of
+sound scheduled ahead instead of one and a half; and if the sound still runs out three times, the player
+switches to the quick reader by itself.
+
+**The decoder decodes every film element of a scan**, each to its own files (`<name>_reel<N>_block<first>`),
+instead of only the main one.
+
+**A video that cannot be read is given up quickly, and says why**: perforations in view but no readable block
+(about three times faster than before on a test video), or a framing that does not show the whole height of the
+film frame, in which case about one block in four is lost (the message gives how much of the cut block is in
+view).
+
+**`--fast` for videos in the decoder** (the "Fast" box of the window): one reading instead of two. On the test
+trailer: 3,030 blocks instead of 3,032, in 40 % of the time.
+
+**Film spliced in head to tail or turned over** (leaders often are) is read too: when a part of the video shows
+perforations but less than one block per frame, the two other possible orientations are tried.
+
+**Learned codebooks: books shared between band groups** (see `docs/CODEBOOKS_FROM_FILM.md`): 29 books instead
+of 27, 26 of them entirely right (22 before), 621 of 649 code values right.
+
+Concealment was measured again on blocks removed on purpose, with four other ways of filling a missing block
+(the next block, the mean of both neighbours, band levels in between, mean amplitudes): none is better than
+repeating the previous block by more than 0.2 dB of spectral distance. Nothing changed there.
+
 **Fixed: the player read only the first film element of a video.** A scan that holds several elements one
 after the other (a leader, an advertisement, a trailer) carries several reel numbers, and the player kept
 only the blocks of the first one it met: on a test advertisement, 376 blocks out of about 6,400. It now follows

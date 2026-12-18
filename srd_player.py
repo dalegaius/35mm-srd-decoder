@@ -110,11 +110,27 @@ def grab(source, info, start, n):
     return np.stack(out) if out else np.zeros((0, H, W), np.uint8)
 
 
+_LOW = False
+
+
 def one_thread():
     """in a worker process: OpenCV must not start a thread per core, or the workers fight each other"""
     try:
         import cv2
         cv2.setNumThreads(1); cv2.ocl.setUseOpenCL(False)
+    except Exception:
+        pass
+    # The workers take every core. They run below normal priority, so that the browser, which plays the sound, and
+    # the player itself, which serves it, always get the processor first: otherwise the sound stutters.
+    global _LOW
+    if _LOW: return
+    _LOW = True
+    try:
+        if os.name == 'nt':
+            import ctypes
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)      # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            os.nice(5)
     except Exception:
         pass
 
@@ -130,20 +146,43 @@ def packed(bits):
     return np.packbits(np.asarray(bits, np.uint8)[:3440]).tobytes()
 
 
-def work_strips(strips, start, count, orient, fast, off=None, qref=None):
+def work_strips(strips, start, count, orient, fast, off=None, qref=None, both=False):
     """one chunk, in a worker process: read the blocks of these frames, correct them, decode their spectra.
     -> (start, count, list of (audio block, frame, version, reel, mode, spectra float32 [6,2,256], grid bytes))"""
     one_thread()
     from srd import blocks, decoder, ec9, scan
-    blocks.ERASURE_STEP = 4; R = scan.Reader(orient, fast, off=off, qref=qref); res = []; seen = set()
+    t_in = time.time(); blocks.ERASURE_STEP = 4; R = scan.Reader(orient, fast, off=off, qref=qref); res = []; seen = set()
     for i in range(len(strips)): R.frame(start + i, strips[i].astype(np.float32))
-    for fr, kind, b in R.decode():
-        if b['audio_block'] in seen: continue
-        seen.add(b['audio_block'])
-        try: sp = (ec9.spectra(b['bits'], None, False) if b['version'] == 9 else decoder.spectra(b['bits'], None, False)).astype(np.float32)
-        except LookupError: sp = None       # no codebooks here, or a code they do not hold: concealed, but the frame is kept for the frames file
-        res.append((int(b['audio_block']), int(fr), int(b['version']), int(b['reel']), int(b['mode']), sp, bytes(b['grid'].astype(np.uint8)), int(b.get('fixed', 0)), packed(b['bits'])))
-    return start, count, res
+    readers = [R]; got = {o[0] for o in R.out}; empty = [i for i in range(len(strips)) if start + i not in got]
+    if len(R.out) < R.nperf and orient is not None and empty:
+        # perforations, but fewer than one block per frame: a piece of film spliced in head to tail, or turned over
+        # (leaders often are), shows its blocks flipped along the film or turned by half a turn. Two of the frames
+        # without a block are enough to know; if so, those frames are read that way.
+        for other in ({0: 2, 2: 0, 1: 3, 3: 1, 4: 6, 6: 4, 5: 7, 7: 5}[orient], {0: 3, 3: 0, 1: 2, 2: 1, 4: 7, 7: 4, 5: 6, 6: 5}[orient]):
+            R2 = scan.Reader(other, fast)
+            for i in empty[:2]: R2.frame(start + i, strips[i].astype(np.float32))
+            if R2.out:
+                R2 = scan.Reader(other, fast)                      # again, in order, so that cut blocks can be joined
+                for i in empty: R2.frame(start + i, strips[i].astype(np.float32))
+                readers.append(R2); break
+    def take(Rx):
+        for fr, kind, b in Rx.decode():
+            if (b['reel'], b['audio_block']) in seen: continue
+            seen.add((b['reel'], b['audio_block']))
+            try: sp = (ec9.spectra(b['bits'], None, False) if b['version'] == 9 else decoder.spectra(b['bits'], None, False)).astype(np.float32)
+            except LookupError: sp = None       # no codebooks here, or a code they do not hold: concealed, but the frame is kept for the frames file
+            res.append((int(b['audio_block']), int(fr), int(b['version']), int(b['reel']), int(b['mode']), sp, bytes(b['grid'].astype(np.uint8)), int(b.get('fixed', 0)), packed(b['bits'])))
+    for Rx in readers: take(Rx)
+    if both:
+        # The careful and the quick reader do not place the cut blocks in quite the same way, and each recovers
+        # some that the other misses. When block numbers are missing inside this chunk, the other reader goes
+        # over it at once, so that the blocks are there the first time these seconds are played.
+        ks = sorted(seen); holes = any(a[0] == b[0] and 1 < b[1] - a[1] <= 64 for a, b in zip(ks, ks[1:]))
+        if holes:
+            R3 = scan.Reader(readers[-1].K if len(readers) > 1 and not R.out else orient, not fast, off=off, qref=qref)
+            for i in range(len(strips)): R3.frame(start + i, strips[i].astype(np.float32))
+            take(R3)
+    return start, count, res, dict(cut=len(R.cover), cover=float(sum(R.cover)), dt=time.time() - t_in, careful=not fast)
 
 
 def work_photos(files, start, tmp, orient=None, fast=True, off=None, qref=None, preview=False):
@@ -196,7 +235,7 @@ class Session:
     def __init__(self, source, opts):
         self.source = os.path.abspath(source); self.opts = opts; self.tmp = tempfile.mkdtemp(prefix='srd_player_')
         self.sid = int(time.time() * 1000) % 100000000; self.stopped = False
-        self.lock = threading.Lock(); self.spec = {}; self.meta = {}; self.grid = {}; self.frames_bits = {}; self.undecodable = set(); self.segs = []
+        self.lock = threading.Lock(); self.spec = {}; self.meta = {}; self.grid = {}; self.frames_bits = {}; self.undecodable = set(); self.segs = []; self.cut = [0, 0.0]; self.slow = False; self.holds = 0; self.cost = [0.0, 0]
         self.chunks = {}                       # start frame -> 'run' | 'done' | 'fail'
         self.orient = None; self.a = None; self.error = None; self.playhead = 0; self.export = None
         self.nframes = self.fps = self.width = self.height = None; self.reel = None; self.t0 = time.time()
@@ -238,29 +277,38 @@ class Session:
         """orientation of the blocks and place of the track: first where it is expected, at several places in the
         scan; then, if nothing is found, across the whole width of the frame"""
         from srd import scan
-        places = [0] + [int(self.nframes * k / 6) for k in range(1, 6)]
-        def tryat(s0, x0, x1):
-            g = grab(self.source, self.info, s0, 3); xa, xb = int(x0 * self.width), int(x1 * self.width)
-            R = scan.Reader(None, True)
+        places = [int(self.nframes * k / 6) for k in (1, 3, 5, 2, 4)] + [0]      # the start is often a leader without sound
+        seen = dict(perf=0, q=0.0, tries=0)
+        def look(g, x0, x1):
+            xa, xb = int(x0 * self.width), int(x1 * self.width); R = scan.Reader(None, True)
             for i in range(len(g)):
-                R.frame(s0 + i, g[i][:, xa:xb].astype(np.float32))
-                if R.K is not None: self.hint = (R.off, R.qref); return R.K
-            return None
+                R.frame(i, g[i][:, xa:xb].astype(np.float32))
+                if R.K is not None: break
+            seen['perf'] += R.nperf; seen['q'] = max(seen['q'], R.bestq); seen['tries'] += 1
+            if R.K is not None: self.hint = (R.off, R.qref)
+            return R.K
+        # perforations in view at two or three moments, and not one block that reads between them: the other moments
+        # would say the same, so the search is cut short (it used to take minutes on a video that cannot be read)
+        hopeless = lambda: seen['perf'] >= 3 and (seen['tries'] >= 3 or (seen['tries'] >= 2 and seen['q'] < 0.8))
+        self.note = 'looking for the SR-D track...'
         for s0 in places:
-            self.orient = tryat(s0, self.opts['x0'], self.opts['x1'])
-            if self.orient is not None: return
+            self.orient = look(grab(self.source, self.info, s0, 2), self.opts['x0'], self.opts['x1'])
+            if self.orient is not None: self.note = None; return
+            if hopeless(): break
+        # elsewhere in the width of the frame (the expected place can show the perforations and cut the blocks)
         self.note = 'looking for the SR-D track across the frame...'
-        for s0 in (places[2], places[4]):
+        for s0 in (places[0], places[1]):
             g = grab(self.source, self.info, s0, 2)
             for x0 in [k * 0.06 for k in range(15)]:
-                xa, xb = int(x0 * self.width), int((x0 + 0.16) * self.width); R = scan.Reader(None, True)
-                for i in range(len(g)):
-                    R.frame(s0 + i, g[i][:, xa:xb].astype(np.float32))
-                    if R.K is not None: break
-                if R.K is not None:
-                    self.hint = (R.off, R.qref)
-                    self.orient = R.K; self.opts = dict(self.opts, x0=round(x0, 2), x1=round(x0 + 0.16, 2))
+                K = look(g, x0, x0 + 0.16)
+                if K is not None:
+                    self.orient = K; self.opts = dict(self.opts, x0=round(x0, 2), x1=round(x0 + 0.16, 2))
                     self.note = f'SR-D track found between {x0:.2f} and {x0 + 0.16:.2f} of the frame width'; return
+            if hopeless(): break
+        if seen['perf'] >= 3:
+            raise RuntimeError(f"the perforations of the film are in view, but no SR-D block between them can be read: the fixed pattern of a block matches at {100 * seen['q']:.0f} % at best "
+                               '(a readable block is above 93 %, and 50 to 65 % is what chance gives). Either this print has no SR-D track, or the video is too '
+                               'compressed or too small for its dots to be read.')
         raise RuntimeError('no SR-D block found in this video. The reader for videos expects a scan that shows one whole film frame per image, '
                            'perforations included. For photographs of the track, or any other framing, put the images in a folder and open the folder instead.')
 
@@ -281,6 +329,23 @@ class Session:
                         import json
                         with open(self.opts['frames_only'] + '.json', 'w') as fh: json.dump(dict(x0=self.opts['x0'], x1=self.opts['x1'], nframes=int(self.nframes)), fh)
                     src = Frames(self.source, self.info, self.opts['x0'], self.opts['x1'], os.path.join(self.tmp, 'prev')); carry = None
+                def take(target):
+                    """the strips of one chunk, plus the first of the next (a block can be cut between two frames).
+                    The frames are read one after the other; the source is moved only when the target is elsewhere."""
+                    nonlocal carry
+                    if src.pos is None or not (carry is not None and carry[0] == target) and src.pos != target:
+                        if src.pos is not None and 0 < target - src.pos <= 3 * self.chunk:
+                            while src.pos < target and src.read() is not None: pass
+                        if src.pos != target: src.seek(target)
+                        carry = None
+                    strips = [carry[1]] if (carry is not None and carry[0] == target) else []; tr = time.time()
+                    while len(strips) < self.chunk + 1:
+                        fr = src.read()
+                        if fr is None: break
+                        strips.append(fr); self.stat['read_frames'] += 1
+                    self.stat['read_time'] += time.time() - tr
+                    carry = (target + self.chunk, strips[-1]) if len(strips) == self.chunk + 1 else None      # shared with the next chunk
+                    return strips
                 starts = list(range(0, self.nframes, self.chunk)); pending = {}
                 while True:
                     if self.stopped:                                  # another source was opened: drop what is left
@@ -298,21 +363,33 @@ class Session:
                     self.chunks[target] = 'run'
                     if photos:
                         pending[ex.submit(work_photos, self.files[target:target + self.chunk], target, self.tmp, self.orient, self.opts.get('fast', True), self.hint[0], self.hint[1], self.rawprev)] = target; continue
-                    # the frames are read one after the other; the source is moved only when the target is elsewhere
-                    if src.pos is None or not (carry is not None and carry[0] == target) and src.pos != target:
-                        if src.pos is not None and 0 < target - src.pos <= 3 * self.chunk:
-                            while src.pos < target and src.read() is not None: pass
-                        if src.pos != target: src.seek(target)
-                        carry = None
-                    strips = [carry[1]] if (carry is not None and carry[0] == target) else []; tr = time.time()
-                    while len(strips) < self.chunk + 1:
-                        fr = src.read()
-                        if fr is None: break
-                        strips.append(fr); self.stat['read_frames'] += 1
-                    self.stat['read_time'] += time.time() - tr
-                    carry = (target + self.chunk, strips[-1]) if len(strips) == self.chunk + 1 else None      # shared with the next chunk
+                    strips = take(target)
                     if not strips: self.chunks[target] = 'fail'; continue
-                    pending[ex.submit(work_strips, np.stack(strips), target, min(self.chunk, self.nframes - target), self.orient, self.opts.get('fast', True), self.hint[0], self.hint[1])] = target
+                    pending[ex.submit(work_strips, np.stack(strips), target, min(self.chunk, self.nframes - target), self.orient, self.fast_now(), self.hint[0], self.hint[1], not self.fast_now())] = target
+                if not photos and not self.stopped and self.a is not None:
+                    # Playing reads each block once, for speed. Once the whole video is read, the parts where blocks
+                    # are missing are read again with the careful reader (the one used for exports): what it
+                    # recovers is there the next time those seconds are played, and in the exported files.
+                    # An export does the reverse: careful first, then quick. The two do not place the cut blocks
+                    # in quite the same way, and each recovers some that the other misses.
+                    first_fast = self.fast_now()
+                    def holes(s0):
+                        want = range(int(np.ceil(self.a + self.bpf * (s0 - 0.5))), int(np.ceil(self.a + self.bpf * (s0 + self.chunk + 0.5))))
+                        have = sum(1 for n in want if n in self.spec)
+                        return 0 < have < len(want)
+                    with self.lock: redo = [s0 for s0 in starts if self.chunks.get(s0) == 'done' and holes(s0)]
+                    before = len(self.spec); pending = {}; left = list(redo)
+                    while (left or pending) and not self.stopped:
+                        for f in [f for f in pending if f.done()]:
+                            s0 = pending.pop(f)
+                            try: self.add(*f.result())
+                            except Exception: pass
+                        self.note = f"reading again{', more carefully,' if first_fast else ''} the parts with missing blocks: {len(redo) - len(left) - len(pending)} of {len(redo)}"
+                        if not left or len(pending) >= W + 2: time.sleep(0.02); continue
+                        target = left.pop(0); strips = take(target)
+                        if strips: pending[ex.submit(work_strips, np.stack(strips), target, min(self.chunk, self.nframes - target), self.orient, not first_fast, self.hint[0], self.hint[1])] = target
+                    if self.stopped: ex.shutdown(wait=False, cancel_futures=True)
+                    elif redo: self.note = f'second reading: {len(self.spec) - before} more blocks'
                 if not photos: src.close()
                 if not self.spec and self.frames_bits:                 # blocks read, but no codebooks to decode their sound
                     self.write_wav(); raise RuntimeError(self.export[7:] if str(self.export).startswith('error: ') else str(self.export))
@@ -372,6 +449,10 @@ class Session:
 
     def add(self, start, count, res, T=None):
         with self.lock:
+            if T and 'cut' in T:
+                self.cut[0] += T['cut']; self.cut[1] += T['cover']
+                if T.get('careful'): self.cost[0] += T['dt']; self.cost[1] += count       # time the careful reader takes per frame
+                T = None
             if T: self.T.update(T)
             if res and self.reel is None:
                 self.reel = collections.Counter(r[3] for r in res).most_common(1)[0][0]
@@ -390,7 +471,10 @@ class Session:
                     if seg is None:
                         seg = (reel, c, 0 if not self.segs else int(round(self.segs[0][1] - c))); self.segs.append(seg)
                     n = n + seg[2]
-                self.frames_bits.setdefault(n, (bits, ver, mode, real, reel))           # every corrected frame, decodable here or not
+                # every corrected frame, decodable here or not, in the order of the picture. Two blocks can claim the
+                # same instant (a leader carries test frames and loader packets side by side): both are kept here,
+                # for the frames file, and the first one met gets the sound.
+                self.frames_bits.setdefault((n, reel, real), (bits, ver, mode, real, reel))
                 if sp is None: self.undecodable.add(n); continue
                 if n in self.spec: continue
                 self.spec[n] = sp; self.meta[n] = (fr, ver, mode, fixed); self.grid[n] = grid
@@ -500,6 +584,29 @@ class Session:
             self.export = f'error: cannot write the WAV files ({err})'; return
         self.export = f'done: {out}_5.1.wav, _stereo.wav, _centre.wav, .srd ({len(ks)} blocks decoded, {missing} concealed, {len(sp) * BLOCK / RATE:.1f} s)'
 
+    def fast_now(self):
+        """-> True to read the next chunk of a video quickly, False to read it carefully.
+        Asked for on the command line: as asked. Otherwise playing starts with the careful reader, the one used for
+        exports, which leaves far fewer missing blocks to conceal, and stays with it as long as the computer
+        can read the film clearly faster than it plays; if it cannot, the quick reader takes over for good."""
+        if self.opts.get('quality'): return self.opts.get('fast', True)
+        if self.slow: return True
+        # What counts is what the computer can do, not what it did: while playing, the reading waits for the
+        # sound to be used, so frames read per second of clock only shows the speed of the film. The measure is
+        # the time each process spends on a chunk, times the number of processes.
+        t, n = self.cost
+        if n >= 12 * self.chunk and self.opts['workers'] * n / max(1e-3, t) < 1.0 * (self.fps or 24): self.slow = True     # only when it truly cannot follow
+        return self.slow
+
+    def framing(self):
+        """-> a warning when the video does not show the whole height of the film frame, else None. A film frame
+        holds four blocks; a scan shows three of them whole and the fourth cut between the bottom of one image and
+        the top of the next. If the two pieces do not add up to the whole block, it cannot be read."""
+        n, c = self.cut
+        if n < 12 or c / n >= 0.9: return None
+        return (f'framing: the video does not show the whole height of the film frame. Of the block cut between two images, only {100 * c / n:.0f} % is in view, '
+                'so about one block in four cannot be read and will be concealed. A scan that shows the four perforations of each frame entirely is needed.')
+
     def detail(self):
         T = self.T; n = T.get('images', 0)
         if not n: return None
@@ -513,7 +620,7 @@ class Session:
             starts = list(range(0, self.nframes or 0, self.chunk))
             return dict(sid=self.sid, path=self.source, ready=self.a is not None, error=self.error, frames=(getattr(self, 'span', None) or self.nframes) if self.files is not None else self.nframes,
                         images=self.nframes, fps=self.fps, chunk=self.chunk, a=self.a,
-                        bpf=getattr(self, 'bpf', None), advance=self.advance, photos=self.files is not None, reader=getattr(self, 'reader', None), note=self.note, x0=self.opts['x0'], x1=self.opts['x1'], reel=self.reel, decoded=len(self.spec),
+                        bpf=getattr(self, 'bpf', None), advance=self.advance, photos=self.files is not None, reader=getattr(self, 'reader', None), note=self.note, framing=self.framing(), careful=(None if self.files is not None else not (self.opts.get('fast', True) if self.opts.get('quality') else self.slow)), missing=((max(self.spec) - min(self.spec) + 1 - len(self.spec)) if self.spec else 0), capacity=(self.opts['workers'] * self.cost[1] / max(1e-3, self.cost[0]) / (self.fps or 24)) if self.cost[1] else None, x0=self.opts['x0'], x1=self.opts['x1'], reel=self.reel, decoded=len(self.spec),
                         chunks=''.join({'done': '2', 'run': '1', 'fail': '3'}.get(self.chunks.get(s), '0') for s in starts),
                         finished=bool(starts) and all(self.chunks.get(s) in ('done', 'fail') for s in starts), export=self.export,
                         name=os.path.basename(self.source), elapsed=time.time() - self.t0, workers=self.opts['workers'],
@@ -592,6 +699,10 @@ def make_handler(A):
                     if not S.ready(n0 - 1, n0 + cnt): return self.send(202, b'', 'text/plain')
                     y, flags, where = S.pcm(n0, cnt)
                     return self.send(200, y.tobytes(), 'application/octet-stream', [('X-Flags', ''.join(map(str, flags))), ('X-Frames', ','.join(map(str, where)))])
+                if u.path == '/held':               # the page ran out of sound and had to wait
+                    S.holds += 1
+                    if S.holds >= 3 and not S.opts.get('quality'): S.slow = True      # careful reading does not keep up here: quick from now on
+                    return self.send(200, dict(holds=S.holds))
                 if u.path == '/ahead': return self.send(200, dict(seconds=S.ahead(int(q['b']))))
                 if u.path == '/grid':
                     n = int(q['b'])
@@ -648,14 +759,17 @@ def main():
         if a.quality is None: base['quality'] = 'best'; base['fast'] = False
         try: S = A.open(a.source)
         except ValueError as e: sys.exit(str(e))
-        S.export = 'wait'; last = -1
+        S.export = 'wait'; last = -1; lastnote = None
         while True:
             st = S.status()
             if st['error'] and not st['frames']: sys.exit('error: ' + st['error'])
             if st['frames']:
                 done = st['chunks'].count('2') + st['chunks'].count('3')
                 if done != last: print(f'  {done}/{len(st["chunks"])} chunks, {st["decoded"]} blocks decoded ({st["elapsed"]:.0f} s)', flush=True); last = done
-            if st['export'] and st['export'] != 'wait' and st['export'] != 'writing': print(st['export']); break
+            if st.get('note') and st['note'] != lastnote: lastnote = st['note']; print('  ' + lastnote, flush=True) if not lastnote.startswith('reading again') or lastnote.endswith(' 0 of ' + lastnote.rsplit(' ', 1)[-1]) else None
+            if st['export'] and st['export'] != 'wait' and st['export'] != 'writing':
+                if st.get('framing'): print('  ' + st['framing'])
+                print(st['export']); break
             if st['error'] and st['finished'] and not st['decoded']: sys.exit('error: ' + st['error'])
             time.sleep(0.5)
         return

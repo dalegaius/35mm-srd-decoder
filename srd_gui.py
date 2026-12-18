@@ -26,17 +26,18 @@ def python_exe():
     return exe
 
 
-def plan_files(paths, workers):
+def plan_files(paths, workers, fast=False):
     """video scans or frames files chosen one by one -> same result as plan(); the sound goes to a
     srd_decoded folder next to the first file, under each file's own name"""
     out = os.path.join(os.path.dirname(paths[0]), 'srd_decoded'); py = [python_exe(), '-u', os.path.join(HERE, 'srd_decode.py')]
     bad = [p for p in paths if os.path.splitext(p)[1].lower() not in VIDEO | {'.srd', '.npz'}]
     if bad: return [], out, 'Not a video, a block file (.npz) or a frames file (.srd): ' + ', '.join(os.path.basename(p) for p in bad)
-    steps = [(f'Reading and decoding {os.path.basename(p)}', py + [p, '-o', os.path.join(out, os.path.splitext(os.path.basename(p))[0]), '--workers', str(workers)]) for p in paths]
+    steps = [(f'Reading and decoding {os.path.basename(p)}', py + [p, '-o', os.path.join(out, os.path.splitext(os.path.basename(p))[0]), '--workers', str(workers)] + (['--fast'] if fast else [])) for p in paths]
     return steps, os.path.join(out, 'x'), None
 
 
 def plan(folder, name, workers, fast):
+    FAST = ['--fast'] if fast else []
     """-> (list of (title, command), output prefix, error message or None)"""
     out = os.path.join(folder, 'srd_decoded'); prefix = os.path.join(out, name)
     files = [f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))]
@@ -56,7 +57,7 @@ def plan(folder, name, workers, fast):
         return steps, prefix, None
     vids = sorted(ext(VIDEO))
     if vids and not ext(IMG) and not ext({'.npz'}):               # one decoding per video, each read by both readers
-        return [(f'Reading and decoding {v}', py + [os.path.join(HERE, 'srd_decode.py'), os.path.join(folder, v), '-o', os.path.join(out, os.path.splitext(v)[0]), '--workers', str(workers)]) for v in vids], prefix, None
+        return [(f'Reading and decoding {v}', py + [os.path.join(HERE, 'srd_decode.py'), os.path.join(folder, v), '-o', os.path.join(out, os.path.splitext(v)[0]), '--workers', str(workers)] + FAST) for v in vids], prefix, None
     inputs = [os.path.join(folder, f) for f in sorted(ext({'.npz'}))] or ([folder] if ext(IMG) else []) or [os.path.join(folder, f) for f in sorted(ext({'.srd'}))]
     if not inputs:
         return [], prefix, 'No DNG photos, images, videos, block files (.npz) or frames files (.srd) in this folder.'
@@ -165,7 +166,7 @@ class App:
         paths = filedialog.askopenfilenames(title='Video scans of the SR-D track', filetypes=types)
         if not paths: return
         paths = [os.path.normpath(p) for p in paths]
-        steps, prefix, err = plan_files(paths, int(self.workers.get()))
+        steps, prefix, err = plan_files(paths, int(self.workers.get()), bool(self.fast.get()))
         for p in paths: self.write(f'File: {p}')
         if err: self.write(err); return
         os.makedirs(os.path.dirname(prefix), exist_ok=True)

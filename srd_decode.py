@@ -81,6 +81,7 @@ def main():
     ap.add_argument('--no-ser', action='store_true', help='disable noise reconstruction of quantization error')
     ap.add_argument('--bits', type=int, choices=[16, 24], default=24, help='sample size of the WAV files (default 24)')
     ap.add_argument('--workers', type=int, default=None, help='parallel processes for image reading')
+    ap.add_argument('--fast', action='store_true', help='videos: one reading instead of two (about twice as fast, a few blocks in a thousand fewer)')
     ap.add_argument('--max-gap', type=int, default=8, help='missing blocks concealed by repetition up to this gap')
     ap.add_argument('--level', choices=['loud', 'peak'], default='loud',
                     help="output level: 'loud' = average level at -20 dBFS (default), 'peak' = highest sample at 0.89")
@@ -95,9 +96,9 @@ def main():
     a = ap.parse_args()
     globals()['BITS'] = a.bits
     run(a.inputs, a.out, ser=not a.no_ser, workers=a.workers, max_gap=a.max_gap, restore=a.restore,
-        surround_delay=a.surround_delay, conceal=a.conceal, level_mode=a.level)
+        surround_delay=a.surround_delay, conceal=a.conceal, level_mode=a.level, fast=a.fast)
 
-def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False, surround_delay=0, conceal='auto', level_mode='loud'):
+def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False, surround_delay=0, conceal='auto', level_mode='loud', fast=False):
     decoder.SHRINK = 0.25 if restore else 0.0
     if restore: ser = False                          # restoration replaces the uniform noise fill
     class A: pass
@@ -122,10 +123,11 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         for i, v in enumerate(videos):
             inputs.remove(v); name = os.path.basename(v); srd = os.path.join(tmp, f'b{i}.srd')
             # 1. the player's reader. It also finds where the SR-D track is in the frame.
-            log(f'{name}: first reading (the player\'s reader)...')
+            log(f'{name}: ' + ('reading' if fast else 'first reading') + ' (the player\'s reader)...')
             code = follow(popen([sys.executable, '-u', os.path.join(here, 'srd_player.py'), v, '--export', '--no-browser', '--frames-only', srd] + (['--workers', str(workers)] if workers else [])))
             if os.path.exists(srd): ready.append(srd)
             else: log(f'  this reading gave nothing (exit code {code})')
+            if fast: continue                 # the second reading doubles the time for a few blocks in a thousand
             # 2. the full search, on the same part of the frame, the video cut into pieces read side by side
             where = []; nf = 0
             if os.path.exists(srd + '.json'):
@@ -146,7 +148,7 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
     grids = load_grids(inputs, workers, log) if inputs else []
     found, skipped, recovered = {}, 0, 0
     for p in ready:
-        fr = frames.load(p); log(f'{os.path.basename(p)}: {len(fr)} frames' if not videos else f'first reading: {len(fr)} frames')
+        fr = frames.load(p); log(f'{os.path.basename(p)}: {len(fr)} frames' if not videos else f'first reading: {len(fr)} frames' if not fast else f'{len(fr)} frames read')
         for b in fr: found.setdefault((b['reel'], b['audio_block']), b)
     n_second = len(found)
     for g, conf in grids:
@@ -156,7 +158,7 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         if key in found and not found[key]['recovered']: continue      # prefer a clean copy
         found[key] = b; recovered += b['recovered']
     if not found: raise SystemExit('no decodable EC11 or EC9 audio block found')
-    if videos: log(f'the two readings together: {len(found)} frames ({len(found) - n_second} more than the first reading alone)')
+    if videos and not fast: log(f'the two readings together: {len(found)} frames ({len(found) - n_second} more than the first reading alone)')
     reel = Counter(r for r, _ in found).most_common(1)[0][0]
     allnums = sorted(n for r, n in found if r == reel)
     runs, s = [], [allnums[0]]                       # split into continuous runs (block counter wraps at 2^18)
@@ -173,14 +175,24 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         fp = frames.save(out, ks, [np.asarray(found[(reel, n)]['bits'], np.int8)[:3440] for n in ks],
                          [found[(reel, n)]['version'] for n in ks], [found[(reel, n)]['mode'] for n in ks], reel)
         log(f'written: {fp} ({len(ks)} frames)')
-    if grids or videos:                               # frames that carry another reel number: another film element in the same scan
-        for r2, cnt in Counter(r for r, _ in found).most_common():
-            if r2 == reel or cnt < 8: continue
-            k2 = sorted(n for r, n in found if r == r2)
-            fp = frames.save(f'{out}_reel{r2}', k2, [np.asarray(found[(r2, n)]['bits'], np.int8)[:3440] for n in k2],
+    others = []
+    if grids or videos:
+        # The other film elements of the same scan: blocks that carry another reel number (a leader, a second
+        # advertisement on the same strip), or another stretch of block numbers on the same reel. Each is written
+        # to its own frames file, and decoded after the main one.
+        elems = [(reel, r_) for r_ in runs if r_ is not nums]
+        for r2 in sorted(set(r for r, _ in found) - {reel}):
+            k2 = sorted(n for r, n in found if r == r2); s2 = [k2[0]]
+            for n in k2[1:]:
+                if n - s2[-1] > 64: elems.append((r2, s2)); s2 = [n]
+                else: s2.append(n)
+            elems.append((r2, s2))
+        for r2, k2 in elems:
+            if len(k2) < 8: continue
+            fp = frames.save(f'{out}_reel{r2}_block{k2[0]}', k2, [np.asarray(found[(r2, n)]['bits'], np.int8)[:3440] for n in k2],
                              [found[(r2, n)]['version'] for n in k2], [found[(r2, n)]['mode'] for n in k2], r2)
-            log(f'also found: {cnt} frames with reel number {r2}, blocks {k2[0]}..{k2[-1]}, revisions {sorted(set(found[(r2, n)]["version"] for n in k2))}; '
-                f'not decoded here, written to {fp} (open that file to decode it)')
+            log(f'also found: {len(k2)} frames of another film element, reel number {r2}, blocks {k2[0]}..{k2[-1]}, revision {sorted(set(found[(r2, n)]["version"] for n in k2))}; written to {fp}')
+            if len(k2) >= 47: others.append(fp)          # half a second at least: worth decoding
     if any(found[(reel, n)]['version'] != 9 for n in allnums):
         from srd import codebooks
         if not codebooks.available(): raise SystemExit(codebooks._NEED + ('\n\n' + codebooks.FRAMES_KEPT if grids or videos else ''))
@@ -231,7 +243,12 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
     write_wav(f'{a.out}_5.1.wav', amp(np.vstack([L, R, C, LFE, Ls, Rs])))
     write_wav(f'{a.out}_stereo.wav', amp(st)); write_wav(f'{a.out}_centre.wav', amp(C))
     log(f'{audio.shape[1] / 48000:.1f} s written to {a.out}_*.wav (gain {20 * np.log10(gain):+.1f} dB)')
-    return [f'{a.out}_5.1.wav', f'{a.out}_stereo.wav', f'{a.out}_centre.wav']
+    written = [f'{a.out}_5.1.wav', f'{a.out}_stereo.wav', f'{a.out}_centre.wav']
+    for fp in others:
+        log(f'-- decoding {os.path.basename(fp)}')
+        try: written += run([fp], fp[:-len(frames.EXT)], ser=ser, workers=workers, log=log, max_gap=max_gap, restore=restore, surround_delay=surround_delay, conceal=conceal, level_mode=level_mode)
+        except SystemExit as e: log(f'   not decoded: {str(e).splitlines()[0] if str(e) else "no sound"}')
+    return written
 
 if __name__ == '__main__':
     main()

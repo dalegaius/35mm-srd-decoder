@@ -79,7 +79,7 @@
 </main>
 <script>
 "use strict";
-const BPS = 93.75, BLK = 512, RATE = 48000, CHUNK_BLOCKS = 24, LEAD = 0.2, NEED = 1.5;   // NEED: seconds decoded ahead before playing
+const BPS = 93.75, BLK = 512, RATE = 48000, CHUNK_BLOCKS = 47, LEAD = 0.2, NEED = 3, AHEAD = 3;   // NEED: seconds decoded ahead before playing
 const $ = id => document.getElementById(id);
 const pic = $('pic'), pctx = pic.getContext('2d'), tl = $('timeline'), tctx = tl.getContext('2d');
 const mctx = $('meters').getContext('2d'), dctx = $('dots').getContext('2d');
@@ -142,9 +142,10 @@ async function poll() {
       let m = st.export ? 'Export: ' + (st.export === 'wait' ? 'waiting for the whole scan to be decoded...' : st.export) : (buffering ? 'Buffering: ' + Math.min(needSec, bufferedSec).toFixed(1) + ' of ' + needSec.toFixed(0) + ' s decoded ahead of the playhead...' : '');
       if (st.error) m = (m ? m + '  ' : '') + 'Some frames failed: ' + st.error;
       if (st.note && !m) m = st.note;
+      if (st.framing && !m) m = st.framing;
       $('msg').textContent = m; $('msg').className = '';
       const done = (st.chunks.match(/2/g) || []).length;
-      $('stats').textContent = 'reel ' + st.reel + '  ·  ' + st.decoded + ' blocks  ·  ' + Math.round(100 * done / st.chunks.length) + '% of the scan';
+      $('stats').textContent = 'reel ' + st.reel + '  ·  ' + st.decoded + ' blocks' + (st.finished && st.decoded ? ' (' + st.missing + ' missing, concealed)' : '') + '  ·  ' + Math.round(100 * done / st.chunks.length) + '% of the scan' + (st.careful === true ? '  ·  careful reading' : st.careful === false ? '  ·  quick reading (this computer is too slow for the careful one in real time)' : '') + (st.capacity ? '  ·  careful reading possible at ' + st.capacity.toFixed(1) + ' x real time' : '');
       $('detail').textContent = st.detail || '';
       $('speed').textContent = st.photos ? (st.finished ? 'all images read' : 'reading the images at ' + (st.photo_speed ? st.photo_speed.toFixed(1) : '?') + ' x real time  ·  ' + st.workers + ' processes  ·  ' + (st.reader || '') + ' reader') : st.finished ? 'whole scan decoded' : ('decoding at ' + (st.speed ? st.speed.toFixed(1) : '?') + ' x real time' + (st.read_fps ? '  ·  video read at ' + Math.round(st.read_fps) + ' frames/s (film: ' + Math.round(st.fps) + ')' : '') + '  ·  ' + st.workers + ' processes');
     }
@@ -169,7 +170,7 @@ function anchor() {            // (re)start the audio clock at picture time t
 
 async function feed() {
   if (!playing || fetching || buffering || !st || !st.ready) return;
-  if (nextWhen > actx.currentTime + 1.5) return;
+  if (nextWhen > actx.currentTime + AHEAD) return;        // AHEAD seconds of sound are kept scheduled: a slow answer of the decoder is not heard
   fetching = true; const my = epoch, b0 = nextBlock;
   try {
     const r = await fetch('/pcm?sid=' + sid + '&b=' + b0 + '&n=' + CHUNK_BLOCKS);
@@ -177,7 +178,7 @@ async function feed() {
     if (r.status === 410) { fetching = false; return; }      // the source has been replaced
     if (r.status === 202) {                       // not decoded yet: when the sound runs out, hold everything and wait
       fetching = false;
-      if (nextWhen < actx.currentTime + 0.3) hold(); else setTimeout(feed, 250);
+      if (nextWhen < actx.currentTime + 0.3) { fetch('/held?sid=' + sid).catch(() => {}); hold(); } else setTimeout(feed, 250);      // the decoder is told: after a few of these it reads more quickly
       return;
     }
     const flags = r.headers.get('X-Flags') || '', where = (r.headers.get('X-Frames') || '').split(',').map(Number); const data = new Int16Array(await r.arrayBuffer());
