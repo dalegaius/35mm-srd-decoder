@@ -173,6 +173,14 @@ def run(inputs, out, ser=True, workers=None, log=print, max_gap=8, restore=False
         fp = frames.save(out, ks, [np.asarray(found[(reel, n)]['bits'], np.int8)[:3440] for n in ks],
                          [found[(reel, n)]['version'] for n in ks], [found[(reel, n)]['mode'] for n in ks], reel)
         log(f'written: {fp} ({len(ks)} frames)')
+    if grids or videos:                               # frames that carry another reel number: another film element in the same scan
+        for r2, cnt in Counter(r for r, _ in found).most_common():
+            if r2 == reel or cnt < 8: continue
+            k2 = sorted(n for r, n in found if r == r2)
+            fp = frames.save(f'{out}_reel{r2}', k2, [np.asarray(found[(r2, n)]['bits'], np.int8)[:3440] for n in k2],
+                             [found[(r2, n)]['version'] for n in k2], [found[(r2, n)]['mode'] for n in k2], r2)
+            log(f'also found: {cnt} frames with reel number {r2}, blocks {k2[0]}..{k2[-1]}, revisions {sorted(set(found[(r2, n)]["version"] for n in k2))}; '
+                f'not decoded here, written to {fp} (open that file to decode it)')
     if any(found[(reel, n)]['version'] != 9 for n in allnums):
         from srd import codebooks
         if not codebooks.available(): raise SystemExit(codebooks._NEED + ('\n\n' + codebooks.FRAMES_KEPT if grids or videos else ''))

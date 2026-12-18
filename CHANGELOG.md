@@ -2,6 +2,10 @@
 
 ## December 2026
 
+**Frames of another film element are kept.** A scan can hold blocks that carry another reel number than the
+main one (a second advertisement or a trailer on the same strip). The decoder decodes the main one as before
+and now writes the others to `<name>_reel<N>.srd` instead of dropping them.
+
 **Fixed: the decoder was very slow on videos whose SR-D track is not where it is expected**, and its full
 search then found nothing. The player's reader now runs first and tells the full search where the track is;
 the full search also runs as several processes side by side. A scan that does not show the whole height of
